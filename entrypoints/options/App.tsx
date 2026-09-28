@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { browser } from 'wxt/browser';
+import { MAX_REQUEST_TIMEOUT_SECONDS } from '../../lib/constants';
 import {
   DEFAULT_SECRETS,
   DEFAULT_SETTINGS,
@@ -71,6 +72,7 @@ export default function App() {
             apiBaseUrl: storedSettings.apiBaseUrl,
             apiKey: storedSecrets.apiKey,
             model: storedSettings.model,
+            requestTimeoutSeconds: storedSettings.requestTimeoutSeconds,
           },
         })) as ModelsResponse;
         if (!active) return;
@@ -96,8 +98,9 @@ export default function App() {
       apiKey: secrets.apiKey,
       model: settings.model,
       reasoningEffort: settings.reasoningEffort,
+      requestTimeoutSeconds: settings.requestTimeoutSeconds,
     }),
-    [settings.apiBaseUrl, settings.model, settings.reasoningEffort, secrets.apiKey],
+    [settings.apiBaseUrl, settings.model, settings.reasoningEffort, settings.requestTimeoutSeconds, secrets.apiKey],
   );
 
   const imageDraft = useMemo<ProviderDraft>(
@@ -106,8 +109,9 @@ export default function App() {
       apiKey: secrets.apiKey,
       model: settings.imageModel || settings.model,
       reasoningEffort: settings.reasoningEffort,
+      requestTimeoutSeconds: settings.requestTimeoutSeconds,
     }),
-    [settings.apiBaseUrl, settings.imageModel, settings.model, settings.reasoningEffort, secrets.apiKey],
+    [settings.apiBaseUrl, settings.imageModel, settings.model, settings.reasoningEffort, settings.requestTimeoutSeconds, secrets.apiKey],
   );
 
   const modelChoices = useMemo(
@@ -435,6 +439,26 @@ export default function App() {
             <span className="field-hint">
               Applies to page, writing, and image translations. Leave at provider default for models
               that do not support reasoning effort.
+            </span>
+          </div>
+
+          <div className="field">
+            <label htmlFor="request-timeout">Request timeout (seconds)</label>
+            <input
+              id="request-timeout"
+              type="number"
+              min="0"
+              max={MAX_REQUEST_TIMEOUT_SECONDS}
+              step="1"
+              aria-describedby="request-timeout-hint"
+              value={Number.isNaN(settings.requestTimeoutSeconds) ? '' : settings.requestTimeoutSeconds}
+              onChange={(event) => update('requestTimeoutSeconds', event.target.valueAsNumber)}
+            />
+            <span id="request-timeout-hint" className="field-hint">
+              Default: 300 seconds (5 minutes). Set 0 for no extension timeout, or 1–86400 seconds.
+              Includes waiting for the first token and the full response. Applies to page, writing,
+              and image translations, model loading, and connection tests. Your provider may still
+              impose its own limit. Save to apply to new requests.
             </span>
           </div>
         </div>

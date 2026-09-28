@@ -112,7 +112,7 @@ describe('options model picker', () => {
       expect(setStorage).toHaveBeenCalledWith({
         'fastAiTranslator.settings': expect.objectContaining({
           englishPagePolicy: 'strict',
-          _schemaVersion: 7,
+          _schemaVersion: 8,
         }),
       }),
     );
@@ -172,7 +172,7 @@ describe('options model picker', () => {
       expect(setStorage).toHaveBeenCalledWith({
         'fastAiTranslator.settings': expect.objectContaining({
           reasoningEffort: 'high',
-          _schemaVersion: 7,
+          _schemaVersion: 8,
         }),
       }),
     );
@@ -208,6 +208,52 @@ describe('options model picker', () => {
         writingShortcuts: [null, { code: 'hi', name: 'Hindi' }, { code: 'eo', name: 'Esperanto' }, ...Array(6).fill(null)],
       }),
     }));
+  });
+
+  it.each([600, 0])('saves the %s-second timeout and uses it for unsaved provider tests', async (seconds) => {
+    sendMessage.mockImplementation(async (request?: { type: string }) => {
+      if (request?.type === 'TEST_CONNECTION') {
+        return { ok: true, message: 'Connection succeeded.', models: ['model-a'], modelsLatencyMs: 40 };
+      }
+      if (request?.type === 'TEST_IMAGE_MODEL') {
+        return { ok: true, message: 'Image input succeeded.', latencyMs: 80 };
+      }
+      return { models: ['model-a'] };
+    });
+    render(<App />);
+    await screen.findByRole('combobox', { name: 'Model' });
+    const timeout = screen.getByRole('spinbutton', { name: 'Request timeout (seconds)' });
+    expect(timeout).toHaveValue(300);
+    expect(timeout).toHaveAttribute('min', '0');
+    expect(timeout).toHaveAttribute('max', '86400');
+    expect(sendMessage).toHaveBeenCalledWith({
+      type: 'LIST_MODELS', draft: expect.objectContaining({ requestTimeoutSeconds: 300 }),
+    });
+    fireEvent.change(timeout, { target: { value: String(seconds) } });
+    expect(timeout).toHaveValue(seconds);
+    for (const [button, type] of [
+      ['Load models', 'LIST_MODELS'], ['Test connection', 'TEST_CONNECTION'], ['Test image model', 'TEST_IMAGE_MODEL'],
+    ]) {
+      const control = screen.getByRole('button', { name: button });
+      fireEvent.click(control);
+      await waitFor(() => expect(control).not.toBeDisabled());
+      expect(sendMessage).toHaveBeenCalledWith({ type, draft: expect.objectContaining({ requestTimeoutSeconds: seconds }) });
+    }
+    setStorage.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(setStorage).toHaveBeenCalledWith({
+      'fastAiTranslator.settings': expect.objectContaining({ requestTimeoutSeconds: seconds, _schemaVersion: 8 }),
+    }));
+  });
+
+  it('does not silently disable the timeout when its input is cleared', async () => {
+    render(<App />);
+    await screen.findByRole('combobox', { name: 'Model' });
+    const timeout = screen.getByRole('spinbutton', { name: 'Request timeout (seconds)' });
+    fireEvent.change(timeout, { target: { value: '' } });
+    expect(timeout).toHaveValue(null);
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(timeout).toHaveValue(300));
   });
 
   it('keeps a stored custom image model editable when model discovery fails', async () => {

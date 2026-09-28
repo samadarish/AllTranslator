@@ -21,6 +21,35 @@ describe('translator settings', () => {
     setStorage.mockClear();
   });
 
+  it.each([
+    [undefined, 300], [0, 0], [1, 1], [0.1, 1], [90.6, 91], [600, 600],
+    [86_400, 86_400], [100_000, 86_400], [-1, 300], [NaN, 300], [Infinity, 300],
+    [-Infinity, 300], ['0', 300], [null, 300],
+  ])('normalizes the request timeout %s to %s seconds', (input, expected) => {
+    expect(sanitizeSettings({ requestTimeoutSeconds: input as number }).requestTimeoutSeconds).toBe(expected);
+  });
+
+  it('migrates existing installs to five minutes without changing their provider choices', async () => {
+    getStorage.mockResolvedValue({
+      [SETTINGS_KEY]: { model: 'chosen-model', imageModel: 'vision-model', concurrency: 3, _schemaVersion: 7 },
+    });
+    await expect(loadSettings()).resolves.toMatchObject({
+      model: 'chosen-model', imageModel: 'vision-model', concurrency: 3, requestTimeoutSeconds: 300,
+    });
+    expect(setStorage).toHaveBeenCalledWith({
+      [SETTINGS_KEY]: expect.objectContaining({ requestTimeoutSeconds: 300, _schemaVersion: 8 }),
+    });
+  });
+
+  it.each([0, 600])('persists and reloads the %s-second timeout', async (requestTimeoutSeconds) => {
+    const saved = await saveSettings({ requestTimeoutSeconds });
+    expect(setStorage).toHaveBeenCalledWith({
+      [SETTINGS_KEY]: expect.objectContaining({ requestTimeoutSeconds, _schemaVersion: 8 }),
+    });
+    getStorage.mockResolvedValue({ [SETTINGS_KEY]: { ...saved, _schemaVersion: 8 } });
+    await expect(loadSettings()).resolves.toMatchObject({ requestTimeoutSeconds });
+  });
+
   it('defaults to eight concurrent requests and clamps the turbo range', () => {
     expect(DEFAULT_SETTINGS.concurrency).toBe(8);
     expect(DEFAULT_SETTINGS.writingTranslatorEnabled).toBe(true);
@@ -50,7 +79,7 @@ describe('translator settings', () => {
         imageModel: '',
         reasoningEffort: '',
         englishPagePolicy: 'strong-evidence',
-        _schemaVersion: 7,
+        _schemaVersion: 8,
       }),
     });
   });
@@ -68,7 +97,7 @@ describe('translator settings', () => {
     });
     await expect(loadSettings()).resolves.toMatchObject({ concurrency: 3 });
     expect(setStorage).toHaveBeenCalledWith({
-      [SETTINGS_KEY]: expect.objectContaining({ concurrency: 3, _schemaVersion: 7 }),
+      [SETTINGS_KEY]: expect.objectContaining({ concurrency: 3, _schemaVersion: 8 }),
     });
   });
 
@@ -77,7 +106,7 @@ describe('translator settings', () => {
 
     expect(saved.concurrency).toBe(24);
     expect(setStorage).toHaveBeenCalledWith({
-      [SETTINGS_KEY]: expect.objectContaining({ concurrency: 24, _schemaVersion: 7 }),
+      [SETTINGS_KEY]: expect.objectContaining({ concurrency: 24, _schemaVersion: 8 }),
     });
   });
 
@@ -100,7 +129,7 @@ describe('translator settings', () => {
       [SETTINGS_KEY]: expect.objectContaining({
         imageModel: 'vision-model',
         imageTranslatorEnabled: false,
-        _schemaVersion: 7,
+        _schemaVersion: 8,
       }),
     });
   });
@@ -117,7 +146,7 @@ describe('translator settings', () => {
     expect(setStorage).toHaveBeenCalledWith({
       [SETTINGS_KEY]: expect.objectContaining({
         englishPagePolicy: 'strong-evidence',
-        _schemaVersion: 7,
+        _schemaVersion: 8,
       }),
     });
   });
@@ -149,13 +178,13 @@ describe('translator settings', () => {
     const loaded = await loadSettings();
     expect(loaded.writingShortcuts).toEqual([{ code: 'en', name: 'English' }, ...Array(8).fill(null)]);
     expect(setStorage).toHaveBeenCalledWith({
-      [SETTINGS_KEY]: expect.objectContaining({ writingShortcuts: loaded.writingShortcuts, _schemaVersion: 7 }),
+      [SETTINGS_KEY]: expect.objectContaining({ writingShortcuts: loaded.writingShortcuts, _schemaVersion: 8 }),
     });
   });
 
   it('saves assignments, custom languages, and intentionally unassigned slots', async () => {
     const saved = await saveSettings({ writingShortcuts: [null, { code: 'HI', name: 'Hindi' }, { code: 'eo', name: 'Esperanto' }] });
-    getStorage.mockResolvedValue({ [SETTINGS_KEY]: { ...saved, _schemaVersion: 7 } });
+    getStorage.mockResolvedValue({ [SETTINGS_KEY]: { ...saved, _schemaVersion: 8 } });
     const loaded = await loadSettings();
     expect(loaded.writingShortcuts).toEqual([
       null, { code: 'hi', name: 'Hindi' }, { code: 'eo', name: 'Esperanto' }, ...Array(6).fill(null),

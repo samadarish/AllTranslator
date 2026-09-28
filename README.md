@@ -21,6 +21,7 @@ Fast AI Translator is a Chrome and Edge extension that translates visible websit
 - A manual image control that translates text in the selected visible webpage image into a preview
 - Searchable image target languages, retry and rate-limit states, and one-click copy
 - Provider timing in the popup and connection test for comparing model speed
+- Configurable request timeout, with a 5-minute default and an option to wait without an extension deadline
 - Passwords, one-time codes, numeric/email/URL fields, code editors, and oversized drafts are excluded
 
 ## Writing translation
@@ -37,7 +38,15 @@ Page translation also translates native dropdown option and group labels into En
 
 Hover or focus a substantial webpage image and select its Languages control. The extension captures the visible part of that image only after the control is selected, translates readable text into English by default, and shows a text preview. Change the target from the searchable language picker, then choose **Copy**. Images are never modified and no action is submitted automatically.
 
-High-detail image translation can take longer than page text, so image requests have a 45-second deadline while page and writing requests remain at 12 seconds. If an image still times out, select `gpt-5.6-luna`, use **Test image model**, and retry. Retry reuses the in-memory image crop instead of capturing the page again.
+High-detail image translation can take longer than page text. Increase **Request timeout (seconds)** under **Provider connection** when your model is slow, then save and retry. Retry reuses the in-memory image crop instead of capturing the page again.
+
+## Slow providers and request timeout
+
+Under **Settings → Provider connection**, set **Request timeout (seconds)** and select **Save settings**. The default is **300 seconds (5 minutes)** per request. Enter **0** to disable the extension's deadline, or a value from **1 to 86400** seconds (up to 24 hours).
+
+This covers the whole request, including time to first token and downloading the complete response, for page, writing, and image translations, model loading, and connection tests. Test buttons use the timeout currently entered before saving. Saved changes apply to new requests; an already-running request retains its original deadline. Cancellation still works with the deadline disabled. Providers and network intermediaries can still enforce their own limits.
+
+The extension keeps its background worker active only while provider requests are pending and releases it when they finish, fail, or are cancelled. Chrome/Edge 110 or later is required.
 
 ## English-page filtering
 

@@ -2,6 +2,7 @@ import { browser } from 'wxt/browser';
 import { translationCache } from '../lib/cache';
 import { STORAGE_KEYS } from '../lib/constants';
 import { captureVisibleImage } from '../lib/image-capture';
+import { withProviderKeepAlive } from '../lib/provider-keepalive';
 import { isProviderConfigured, loadSecrets, loadSettings, saveSettings } from '../lib/settings';
 import {
   clearCache,
@@ -60,11 +61,11 @@ export default defineBackground(() => {
           configured: isProviderConfigured(settings, secrets),
         }));
       case 'LIST_MODELS':
-        return listModels(request.draft).then((models) => ({ models }));
+        return withProviderKeepAlive(() => listModels(request.draft)).then((models) => ({ models }));
       case 'TEST_CONNECTION':
-        return testConnection(request.draft);
+        return withProviderKeepAlive(() => testConnection(request.draft));
       case 'TEST_IMAGE_MODEL':
-        return testImageModel(request.draft);
+        return withProviderKeepAlive(() => testImageModel(request.draft));
       case 'LOOKUP_TRANSLATIONS':
         return lookupTranslations(request.segments);
       case 'TRANSLATE_BATCH': {
@@ -76,7 +77,7 @@ export default defineBackground(() => {
         activeTranslations.get(key)?.abort();
         const controller = new AbortController();
         activeTranslations.set(key, controller);
-        return translateBatch(request.payload, controller.signal)
+        return withProviderKeepAlive(() => translateBatch(request.payload, controller.signal))
           .catch((error) => failedTranslationBatch(request.payload, error))
           .finally(() => {
             if (activeTranslations.get(key) === controller) activeTranslations.delete(key);
@@ -93,7 +94,7 @@ export default defineBackground(() => {
         activeDraftTranslations.get(key)?.abort();
         const controller = new AbortController();
         activeDraftTranslations.set(key, controller);
-        return translateDraft(request.payload, controller.signal)
+        return withProviderKeepAlive(() => translateDraft(request.payload, controller.signal))
           .catch((error) => failedDraftTranslation(request.payload, error))
           .finally(() => {
             if (activeDraftTranslations.get(key) === controller) {
@@ -123,7 +124,7 @@ export default defineBackground(() => {
         activeImageTranslations.get(key)?.abort();
         const controller = new AbortController();
         activeImageTranslations.set(key, controller);
-        return translateImage(request.payload, controller.signal)
+        return withProviderKeepAlive(() => translateImage(request.payload, controller.signal))
           .catch((error) => failedImageTranslation(request.payload, error))
           .finally(() => {
             if (activeImageTranslations.get(key) === controller) {

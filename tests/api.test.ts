@@ -9,11 +9,54 @@ import {
   parseModels,
   parseTranslations,
 } from '../lib/api';
-import { DEFAULT_REQUEST_TIMEOUT_MS, IMAGE_REQUEST_TIMEOUT_MS } from '../lib/constants';
+import type { ProviderDraft } from '../lib/types';
+
+const providerDraft: ProviderDraft = {
+  apiBaseUrl: 'https://api.example.com/v1',
+  apiKey: 'key',
+  model: 'model',
+};
+const requestKinds = ['page', 'writing', 'image', 'models'] as const;
+
+function requestFor(kind: typeof requestKinds[number], client: Sub2ApiClient, signal?: AbortSignal) {
+  if (kind === 'models') return client.listModels(signal);
+  if (kind === 'page') {
+    return client.translate({
+      mode: 'page',
+      payload: {
+        requestId: 'slow-page', generation: 1, pageTitle: '', pageLanguage: 'fr',
+        targetLanguage: 'English', segments: [{ id: 's1', text: 'Bonjour' }],
+      },
+    }, signal);
+  }
+  if (kind === 'writing') {
+    return client.translate({
+      mode: 'writing',
+      payload: { requestId: 'slow-draft', text: 'Bonjour', targetLanguage: { code: 'en', name: 'English' } },
+    }, signal);
+  }
+  return client.translate({
+    mode: 'image',
+    payload: { requestId: 'slow-image', imageDataUrl: 'data:image/png;base64,YQ==', targetLanguage: { code: 'en', name: 'English' } },
+  }, signal);
+}
+
+function slowProvider() {
+  let respond!: (response: Response) => void;
+  const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((resolve, reject) => {
+    respond = resolve;
+    const abort = () => reject(init.signal?.reason ?? new DOMException('Aborted', 'AbortError'));
+    if (init.signal?.aborted) abort();
+    else init.signal?.addEventListener('abort', abort, { once: true });
+  }));
+  vi.stubGlobal('fetch', fetchMock);
+  return { fetchMock, respond: (response: Response) => respond(response) };
+}
 
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 describe('provider response parsing', () => {
@@ -82,6 +125,83 @@ describe('provider response parsing', () => {
 });
 
 describe('Sub2API client', () => {
+  it.each(requestKinds)('waits past the old limits for a slow %s response', async (kind) => {
+    vi.useFakeTimers();
+    const { fetchMock, respond } = slowProvider();
+    const pending = requestFor(kind, new Sub2ApiClient({ ...providerDraft, requestTimeoutSeconds: 90 }));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(false);
+    respond(new Response(JSON.stringify({
+      data: [{ id: 'model' }],
+      choices: [{ message: { content: JSON.stringify({ translations: { s1: 'Hello' }, translation: 'Hello', has_text: true }) } }],
+    })));
+    const expected = { page: { s1: 'Hello' }, writing: 'Hello', image: { hasText: true, translation: 'Hello' }, models: ['model'] };
+    await expect(pending).resolves.toEqual(expected[kind]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it.each(requestKinds)('times out %s at the configured deadline', async (kind) => {
+    vi.useFakeTimers();
+    const { fetchMock } = slowProvider();
+    const pending = requestFor(kind, new Sub2ApiClient({ ...providerDraft, requestTimeoutSeconds: 75 }));
+    const rejection = expect(pending).rejects.toMatchObject({ code: 'TIMEOUT', message: expect.stringContaining('75 seconds') });
+    await vi.advanceTimersByTimeAsync(74_999);
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('defaults to five minutes when a draft has no timeout setting', async () => {
+    vi.useFakeTimers();
+    const { fetchMock } = slowProvider();
+    const pending = requestFor('page', new Sub2ApiClient(providerDraft));
+    const rejection = expect(pending).rejects.toMatchObject({ code: 'TIMEOUT', message: expect.stringContaining('300 seconds') });
+    await vi.advanceTimersByTimeAsync(299_999);
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await rejection;
+  });
+
+  it.each(requestKinds)('allows %s to wait without a deadline and still cancel', async (kind) => {
+    vi.useFakeTimers();
+    const { fetchMock } = slowProvider();
+    const controller = new AbortController();
+    const pending = requestFor(kind, new Sub2ApiClient({ ...providerDraft, requestTimeoutSeconds: 0 }), controller.signal);
+    const rejection = expect(pending).rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(86_400_000);
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(false);
+    controller.abort();
+    await rejection;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('keeps the deadline active while reading a slow response body', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init: RequestInit) => ({
+      ok: true,
+      json: () => new Promise((_resolve, reject) => {
+        init.signal?.addEventListener('abort', () => reject(new Error('Body aborted')), { once: true });
+      }),
+    })));
+    const pending = requestFor('writing', new Sub2ApiClient({ ...providerDraft, requestTimeoutSeconds: 80 }));
+    const rejection = expect(pending).rejects.toMatchObject({ code: 'TIMEOUT' });
+    await vi.advanceTimersByTimeAsync(80_000);
+    await rejection;
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('honors cancellation before a request starts with its deadline disabled', async () => {
+    const { fetchMock } = slowProvider();
+    const controller = new AbortController();
+    controller.abort();
+    await expect(requestFor('writing', new Sub2ApiClient({ ...providerDraft, requestTimeoutSeconds: 0 }), controller.signal))
+      .rejects.toMatchObject({ code: 'CANCELLED' });
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(true);
+  });
+
   it('sends a bearer-authenticated chat completion request', async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(
@@ -238,58 +358,6 @@ describe('Sub2API client', () => {
         image_url: { url: 'data:image/png;base64,YQ==', detail: 'high' },
       },
     ]);
-  });
-
-  it('allows image OCR 45 seconds while keeping page requests at 12 seconds', async () => {
-    vi.useFakeTimers();
-    const fetchMock = vi.fn((_url: string, init: RequestInit) =>
-      new Promise<Response>((_resolve, reject) => {
-        const abort = () => reject(new DOMException('Aborted', 'AbortError'));
-        if (init.signal?.aborted) abort();
-        else init.signal?.addEventListener('abort', abort, { once: true });
-      }),
-    );
-    vi.stubGlobal('fetch', fetchMock);
-    const client = new Sub2ApiClient({
-      apiBaseUrl: 'https://api.example.com/v1',
-      apiKey: 'key',
-      model: 'gpt-5.6-luna',
-    });
-    const imagePending = client.translate({
-      mode: 'image',
-      payload: {
-        requestId: 'slow-image',
-        imageDataUrl: 'data:image/png;base64,YQ==',
-        targetLanguage: { code: 'en', name: 'English' },
-      },
-    });
-    const imageRejection = expect(imagePending).rejects.toMatchObject({ code: 'TIMEOUT' });
-    const imageSignal = (fetchMock.mock.calls[0]?.[1] as RequestInit).signal;
-
-    await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT_MS);
-    expect(imageSignal?.aborted).toBe(false);
-    await vi.advanceTimersByTimeAsync(
-      IMAGE_REQUEST_TIMEOUT_MS - DEFAULT_REQUEST_TIMEOUT_MS,
-    );
-    await imageRejection;
-    expect(imageSignal?.aborted).toBe(true);
-
-    fetchMock.mockClear();
-    const pagePending = client.translate({
-      mode: 'page',
-      payload: {
-        requestId: 'slow-page',
-        generation: 1,
-        pageTitle: '',
-        pageLanguage: 'fr',
-        targetLanguage: 'English',
-        segments: [{ id: 's1', text: 'Bonjour' }],
-      },
-    });
-    const pageRejection = expect(pagePending).rejects.toMatchObject({ code: 'TIMEOUT' });
-
-    await vi.advanceTimersByTimeAsync(DEFAULT_REQUEST_TIMEOUT_MS);
-    await pageRejection;
   });
 
   it('honors an external cancellation signal', async () => {

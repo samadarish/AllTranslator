@@ -222,8 +222,11 @@ describe('image translator controller', () => {
         return {
           requestId: request.payload!.requestId,
           hasText: false,
-          error: { code: 'TIMEOUT', message: 'The translation provider timed out.' },
-          providerMs: 45_000,
+          error: {
+            code: 'TIMEOUT',
+            message: 'The translation provider timed out after 600 seconds. Increase Request timeout in Settings, or set it to 0 for no extension timeout.',
+          },
+          providerMs: 600_000,
           requestCount: 1,
         };
       }
@@ -237,8 +240,8 @@ describe('image translator controller', () => {
     );
     fireEvent.click(imageShadow().querySelector('[aria-label="Translate image"]')!);
 
-    await vi.waitFor(() => expect(imageShadow().textContent).toContain('45 seconds'));
-    expect(imageShadow().textContent).toContain('gpt-5.6-luna');
+    await vi.waitFor(() => expect(imageShadow().textContent).toContain('600 seconds'));
+    expect(imageShadow().textContent).toContain('Request timeout in Settings');
     const retry = Array.from(imageShadow().querySelectorAll('button')).find(
       (button) => button.textContent?.trim() === 'Retry',
     );

@@ -20,6 +20,7 @@ export interface TranslatorSettings {
   model: string;
   imageModel: string;
   reasoningEffort: ReasoningEffort;
+  requestTimeoutSeconds: number;
   targetLanguage: 'English';
   concurrency: number;
   useCache: boolean;
@@ -187,6 +188,7 @@ export interface ProviderDraft {
   apiKey: string;
   model: string;
   reasoningEffort?: ReasoningEffort;
+  requestTimeoutSeconds?: number;
 }
 
 export interface ModelsResponse {

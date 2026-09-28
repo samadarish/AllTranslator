@@ -1,8 +1,5 @@
-import {
-  DEFAULT_REQUEST_TIMEOUT_MS,
-  IMAGE_CAPTURE_MAX_BYTES,
-  IMAGE_REQUEST_TIMEOUT_MS,
-} from './constants';
+import { IMAGE_CAPTURE_MAX_BYTES } from './constants';
+import { normalizeRequestTimeoutSeconds } from './request-timeout';
 import type {
   ImageTranslationResult,
   ProviderTranslationRequest,
@@ -44,11 +41,17 @@ function retryAfterMilliseconds(value: string | null): number | undefined {
 async function fetchJson(
   url: string,
   init: RequestInit,
-  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  timeoutMs: number,
   externalSignal?: AbortSignal,
 ): Promise<unknown> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  let timedOut = false;
+  const timeout = timeoutMs > 0
+    ? setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, timeoutMs)
+    : undefined;
   const cancel = () => controller.abort(externalSignal?.reason);
   externalSignal?.addEventListener('abort', cancel, { once: true });
 
@@ -70,15 +73,18 @@ async function fetchJson(
     if (externalSignal?.aborted) {
       throw new ProviderError('The translation request was cancelled.', { code: 'CANCELLED' });
     }
-    if (error instanceof DOMException && error.name === 'AbortError') {
-      throw new ProviderError('The translation provider timed out.', { code: 'TIMEOUT' });
+    if (timedOut) {
+      throw new ProviderError(
+        `The translation provider timed out after ${timeoutMs / 1_000} seconds. Increase Request timeout in Settings, or set it to 0 for no extension timeout.`,
+        { code: 'TIMEOUT' },
+      );
     }
     throw new ProviderError(
       error instanceof Error ? error.message : 'Unable to reach the translation provider.',
       { code: 'NETWORK_ERROR' },
     );
   } finally {
-    clearTimeout(timeout);
+    if (timeout !== undefined) clearTimeout(timeout);
     externalSignal?.removeEventListener('abort', cancel);
   }
 }
@@ -295,9 +301,11 @@ export function parseImageTranslation(content: string): ImageTranslationResult {
 
 export class Sub2ApiClient {
   private readonly baseUrl: string;
+  private readonly requestTimeoutMs: number;
 
   constructor(private readonly draft: ProviderDraft) {
     this.baseUrl = normalizeApiBaseUrl(draft.apiBaseUrl);
+    this.requestTimeoutMs = normalizeRequestTimeoutSeconds(draft.requestTimeoutSeconds) * 1_000;
     if (!this.baseUrl || !draft.apiKey.trim()) {
       throw new ProviderError('Enter your API URL and API key in Settings.', {
         code: 'NOT_CONFIGURED',
@@ -312,7 +320,7 @@ export class Sub2ApiClient {
         method: 'GET',
         headers: { Authorization: `Bearer ${this.draft.apiKey.trim()}` },
       },
-      DEFAULT_REQUEST_TIMEOUT_MS,
+      this.requestTimeoutMs,
       signal,
     );
     const models = parseModels(payload);
@@ -423,7 +431,7 @@ export class Sub2ApiClient {
           ],
         }),
       },
-      request.mode === 'image' ? IMAGE_REQUEST_TIMEOUT_MS : DEFAULT_REQUEST_TIMEOUT_MS,
+      this.requestTimeoutMs,
       signal,
     );
 

@@ -647,10 +647,7 @@ export class ImageTranslator {
       this.activeRequestId = undefined;
       if (response.error) {
         this.phase = 'error';
-        this.error =
-          response.error.code === 'TIMEOUT'
-            ? 'Image translation took longer than 45 seconds. Retry, or select gpt-5.6-luna as the image model in Settings.'
-            : response.error.message;
+        this.error = response.error.message;
         if (response.error.code === 'RATE_LIMITED') {
           this.startCooldown(response.error.retryAfterMs ?? 500);
         }

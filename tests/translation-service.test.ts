@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   clearCache,
   invalidateTranslationContext,
@@ -333,5 +333,48 @@ describe('translation service scheduling contract', () => {
       error: { code: 'CANCELLED' },
       requestCount: 1,
     });
+  });
+});
+
+describe('saved provider request timeout', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    invalidateTranslationContext();
+  });
+
+  it.each([
+    ['page', 600], ['writing', 600], ['image', 600],
+    ['page', 0], ['writing', 0], ['image', 0],
+  ] as const)('uses the saved %s timeout of %s seconds', async (mode, seconds) => {
+    vi.useFakeTimers();
+    invalidateTranslationContext();
+    getStorage.mockImplementation(async (key: string) => ({
+      [key]: key === 'fastAiTranslator.settings'
+        ? { apiBaseUrl: 'https://api.example.com/v1', model: 'text', imageModel: 'vision', requestTimeoutSeconds: seconds, _schemaVersion: 8 }
+        : { apiKey: 'key' },
+    }));
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => new Promise<Response>((_, reject) => {
+      init.signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+    const controller = new AbortController();
+    const pending = mode === 'page'
+      ? translateBatch(batch(), controller.signal)
+      : mode === 'image'
+        ? translateImage(imageRequest(), controller.signal)
+        : translateDraft({ requestId: 'draft', text: 'Bonjour', targetLanguage: { code: 'en', name: 'English' } }, controller.signal);
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce());
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(480_000);
+    if (seconds === 0) {
+      expect(fetchMock.mock.calls[0]![1].signal?.aborted).toBe(false);
+      controller.abort();
+      await expect(pending).resolves.toMatchObject({ error: { code: 'CANCELLED' } });
+    } else {
+      await expect(pending).resolves.toMatchObject({ error: { code: 'TIMEOUT', message: expect.stringContaining('600 seconds') } });
+    }
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

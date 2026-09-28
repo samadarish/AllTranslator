@@ -50,6 +50,7 @@ function currentProviderContext(): Promise<ProviderContext> {
         apiKey: secrets.apiKey,
         model: settings.model,
         reasoningEffort: settings.reasoningEffort,
+        requestTimeoutSeconds: settings.requestTimeoutSeconds,
       };
       return { draft, client: new Sub2ApiClient(draft) };
     },
@@ -65,6 +66,7 @@ function currentImageProviderContext(): Promise<ProviderContext> {
         apiKey: secrets.apiKey,
         model: settings.imageModel || settings.model,
         reasoningEffort: settings.reasoningEffort,
+        requestTimeoutSeconds: settings.requestTimeoutSeconds,
       };
       return { draft, client: new Sub2ApiClient(draft) };
     },
@@ -477,5 +479,6 @@ export function settingsFromDraft(
     apiBaseUrl: draft.apiBaseUrl,
     model: draft.model,
     reasoningEffort: draft.reasoningEffort,
+    requestTimeoutSeconds: draft.requestTimeoutSeconds ?? current.requestTimeoutSeconds,
   });
 }

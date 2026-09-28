@@ -1,5 +1,6 @@
 import { browser } from 'wxt/browser';
-import { STORAGE_KEYS, TARGET_LANGUAGE } from './constants';
+import { DEFAULT_REQUEST_TIMEOUT_SECONDS, STORAGE_KEYS, TARGET_LANGUAGE } from './constants';
+import { normalizeRequestTimeoutSeconds } from './request-timeout';
 import type {
   EnglishPagePolicy,
   ReasoningEffort,
@@ -9,7 +10,7 @@ import type {
 import { normalizeApiBaseUrl, normalizeDomain } from './url';
 import { normalizeWritingShortcuts } from './writing-shortcuts';
 
-const SETTINGS_SCHEMA_VERSION = 7;
+const SETTINGS_SCHEMA_VERSION = 8;
 const LEGACY_DEFAULT_CONCURRENCY = 3;
 
 interface StoredSettings extends Partial<TranslatorSettings> {
@@ -27,6 +28,7 @@ export const DEFAULT_SETTINGS: TranslatorSettings = {
   model: '',
   imageModel: '',
   reasoningEffort: '',
+  requestTimeoutSeconds: DEFAULT_REQUEST_TIMEOUT_SECONDS,
   targetLanguage: TARGET_LANGUAGE,
   concurrency: 8,
   useCache: true,
@@ -63,6 +65,7 @@ export function sanitizeSettings(input: Partial<TranslatorSettings>): Translator
     model: input.model?.trim() ?? '',
     imageModel: input.imageModel?.trim() ?? '',
     reasoningEffort,
+    requestTimeoutSeconds: normalizeRequestTimeoutSeconds(input.requestTimeoutSeconds),
     targetLanguage: TARGET_LANGUAGE,
     concurrency: Math.min(24, Math.max(1, Math.round(input.concurrency ?? 8))),
     cacheTtlDays: Math.min(365, Math.max(1, Math.round(input.cacheTtlDays ?? 30))),
