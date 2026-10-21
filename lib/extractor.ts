@@ -306,6 +306,41 @@ export function findVisibleMainContentRoots(document: Document): Element[] {
   return document.body ? [document.body] : [document.documentElement];
 }
 
+function hasContainment(style: CSSStyleDeclaration): boolean {
+  const contain = style.getPropertyValue('contain');
+  return Boolean(
+    (contain && contain !== 'none') ||
+      /^(auto|hidden)$/.test(style.getPropertyValue('content-visibility')) ||
+      /\b(size|inline-size)\b/.test(style.getPropertyValue('container-type')),
+  );
+}
+
+function viewportOverflowElement(document: Document, view: Window): Element {
+  const root = document.documentElement;
+  const body = document.body;
+  if (
+    root.localName !== 'html' ||
+    root.namespaceURI !== 'http://www.w3.org/1999/xhtml' ||
+    body?.localName !== 'body' ||
+    body.parentElement !== root
+  ) {
+    return root;
+  }
+
+  const rootStyle = view.getComputedStyle(root);
+  const bodyStyle = view.getComputedStyle(body);
+  const overflowX = rootStyle.overflowX || rootStyle.overflow || 'visible';
+  const overflowY = rootStyle.overflowY || rootStyle.overflow || 'visible';
+  return overflowX === 'visible' &&
+    overflowY === 'visible' &&
+    rootStyle.display !== 'none' &&
+    bodyStyle.display !== 'none' &&
+    !hasContainment(rootStyle) &&
+    !hasContainment(bodyStyle)
+    ? body
+    : root;
+}
+
 function clipRectToVisibleArea(
   rect: DOMRect | DOMRectReadOnly,
   element: Element,
@@ -314,6 +349,9 @@ function clipRectToVisibleArea(
   const { width, height } = viewportSize(document);
   const view = document.defaultView;
   if (width <= 0 || height <= 0 || !view) return false;
+  // Propagated overflow clips at the viewport, even when the root/body box is empty.
+  // https://www.w3.org/TR/css-overflow-3/#overflow-propagation
+  const viewportOverflow = viewportOverflowElement(document, view);
 
   let top = Math.max(0, rect.top);
   let right = Math.min(width, rect.right);
@@ -327,7 +365,7 @@ function clipRectToVisibleArea(
     const overflow = style.overflow ?? '';
     const clipsX = /^(auto|clip|hidden|overlay|scroll)$/.test(style.overflowX || overflow);
     const clipsY = /^(auto|clip|hidden|overlay|scroll)$/.test(style.overflowY || overflow);
-    if (clipsX || clipsY) {
+    if (current !== viewportOverflow && (clipsX || clipsY)) {
       const clippingRect = current.getBoundingClientRect();
       if (clipsX) {
         left = Math.max(left, clippingRect.left);

@@ -45,6 +45,7 @@ beforeEach(() => {
   vi.restoreAllMocks();
   sequence = 0;
   document.documentElement.lang = 'fr';
+  document.documentElement.removeAttribute('translate');
   document.head.innerHTML = '';
   document.body.innerHTML = '';
 });
@@ -341,6 +342,125 @@ describe('DOM extraction', () => {
       maxCharacters: '第一段文字'.length,
     });
     expect(characterLimited.map((candidate) => candidate.source)).toEqual(['第一段文字']);
+  });
+
+  describe('viewport overflow propagation', () => {
+    it('finds visible app text and placeholders when body overflow belongs to the viewport', async () => {
+      document.documentElement.removeAttribute('lang');
+      document.documentElement.setAttribute('translate', 'no');
+      document.head.innerHTML = '<style>html { overflow: visible } body { overflow-y: scroll }</style>';
+      document.body.innerHTML = `
+        <div id="app" style="position: absolute">
+          <nav><span>Чаты</span></nav>
+          <div id="chat" style="overflow-y: auto"><span>Уведомления</span></div>
+          <input placeholder="Поиск игр и приложений" />
+          <p>Невидимое сообщение</p>
+        </div>
+      `;
+      vi.spyOn(document.documentElement, 'getBoundingClientRect').mockReturnValue(domRect(0, 0, 1_024, 0));
+      vi.spyOn(document.body, 'getBoundingClientRect').mockReturnValue(domRect(0, 0, 1_024, 0));
+      setRect(document.querySelector('#app')!, 0, 0, 1_024, 700);
+      setRect(document.querySelector('#chat')!, 100, 400, 500, 400);
+      setRect(document.querySelector('input')!, 60, 30, 240, 32);
+      mockTextRects({
+        Чаты: [domRect(20, 30, 80, 24)],
+        Уведомления: [domRect(120, 420, 200, 24)],
+        'Невидимое сообщение': [domRect(1_200, 30, 240, 24)],
+      });
+
+      const candidates = extractCandidates(document, 'unknown', nextId, true, {
+        visibleOnly: true,
+        textOnly: true,
+      });
+      const expected = ['Чаты', 'Поиск игр и приложений', 'Уведомления'];
+      expect(candidates.map((candidate) => candidate.source)).toEqual(expected);
+      expect(candidates.every((candidate) => isCandidateInViewport(candidate, document))).toBe(true);
+
+      const collector = createVisibleCandidateCollector(document, 'unknown', nextId);
+      const sources: string[] = [];
+      let done = false;
+      while (!done) {
+        const slice = await collector.nextSlice();
+        sources.push(...slice.candidates.map((candidate) => candidate.source));
+        done = slice.done;
+      }
+      expect(sources).toEqual(expected);
+    });
+
+    it.each(['auto', 'scroll', 'hidden', 'clip'])('uses viewport bounds for root overflow: %s', (overflow) => {
+      document.head.innerHTML = `<style>html { overflow: ${overflow} }</style>`;
+      document.body.innerHTML = '<p>Уведомления</p>';
+      vi.spyOn(document.documentElement, 'getBoundingClientRect').mockReturnValue(domRect(0, 0, 1_024, 0));
+      mockTextRects({ Уведомления: [domRect(100, 100, 200, 24)] });
+
+      const [candidate] = extractCandidates(document, 'ru', nextId);
+      expect(isCandidateInViewport(candidate!, document)).toBe(true);
+    });
+
+    it('keeps an independently scrolling body clipped and rechecks propagation after style changes', () => {
+      document.head.innerHTML = '<style>html { overflow: auto } body { overflow-y: scroll }</style>';
+      document.body.innerHTML = '<p>Уведомления</p>';
+      const rootRect = vi.spyOn(document.documentElement, 'getBoundingClientRect');
+      rootRect.mockReturnValue(domRect(0, 0, 1_024, 0));
+      const bodyRect = vi.spyOn(document.body, 'getBoundingClientRect');
+      bodyRect.mockReturnValue(domRect(0, 0, 1_024, 50));
+      mockTextRects({ Уведомления: [domRect(100, 100, 200, 24)] });
+
+      const [candidate] = extractCandidates(document, 'ru', nextId);
+      expect(isCandidateInViewport(candidate!, document)).toBe(false);
+      bodyRect.mockReturnValue(domRect(0, 0, 1_024, 200));
+      expect(isCandidateInViewport(candidate!, document)).toBe(true);
+      bodyRect.mockReturnValue(domRect(0, 0, 1_024, 0));
+      document.head.innerHTML = '<style>html { overflow: visible } body { overflow-y: scroll }</style>';
+      expect(isCandidateInViewport(candidate!, document)).toBe(true);
+    });
+
+    it.each([
+      ['html', 'contain: layout'],
+      ['body', 'contain: style'],
+      ['html', 'content-visibility: auto'],
+      ['body', 'content-visibility: auto'],
+      ['html', 'container-type: inline-size'],
+      ['body', 'container-type: size'],
+    ])('retains body clipping when %s has %s', (target, containment) => {
+      document.head.innerHTML = `<style>
+        html { overflow: visible } body { overflow-y: scroll } ${target} { ${containment} }
+      </style>`;
+      document.body.innerHTML = '<p>Уведомления</p>';
+      vi.spyOn(document.body, 'getBoundingClientRect').mockReturnValue(domRect(0, 0, 1_024, 50));
+      mockTextRects({ Уведомления: [domRect(100, 100, 200, 24)] });
+
+      const [candidate] = extractCandidates(document, 'ru', nextId);
+      expect(isCandidateInViewport(candidate!, document)).toBe(false);
+    });
+
+    it.each([
+      ['html', 'display: none'],
+      ['body', 'opacity: 0'],
+      ['html', 'visibility: hidden'],
+    ])('still rejects hidden viewport ancestors with %s { %s }', (target, hiddenStyle) => {
+      document.head.innerHTML = `<style>
+        html { overflow: visible } body { overflow-y: scroll } ${target} { ${hiddenStyle} }
+      </style>`;
+      document.body.innerHTML = '<p>Уведомления</p>';
+      mockTextRects({ Уведомления: [domRect(100, 100, 200, 24)] });
+
+      const [candidate] = extractCandidates(document, 'ru', nextId);
+      expect(isCandidateInViewport(candidate!, document)).toBe(false);
+    });
+
+    it('keeps nested zero-height panes clipped even when body overflow is propagated', () => {
+      document.head.innerHTML = '<style>html { overflow: visible } body { overflow-y: scroll }</style>';
+      document.body.innerHTML = '<div id="pane" style="overflow: hidden"><p>Уведомления</p></div>';
+      const pane = document.querySelector('#pane')!;
+      setRect(pane, 50, 50, 500, 0);
+      mockTextRects({ Уведомления: [domRect(100, 100, 200, 24)] });
+
+      const [candidate] = extractCandidates(document, 'ru', nextId);
+      expect(isCandidateInViewport(candidate!, document)).toBe(false);
+      setRect(pane, 50, 50, 500, 200);
+      expect(isCandidateInViewport(candidate!, document)).toBe(true);
+    });
   });
 
   it('excludes hidden, transparent, content-hidden, clipped, and offscreen text', () => {

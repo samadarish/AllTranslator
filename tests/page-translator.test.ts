@@ -135,6 +135,7 @@ function mockEmptyCacheAndProvider(translation: (text: string) => string): void 
 
 describe('viewport translation', () => {
   beforeEach(() => {
+    vi.restoreAllMocks();
     vi.stubGlobal(
       'IntersectionObserver',
       MockIntersectionObserver as unknown as typeof IntersectionObserver,
@@ -143,6 +144,7 @@ describe('viewport translation', () => {
     detectLanguage.mockReset();
     sendMessage.mockReset();
     document.documentElement.lang = 'en';
+    document.documentElement.removeAttribute('translate');
     document.head.innerHTML = '';
     document.body.innerHTML = '';
   });
@@ -191,6 +193,98 @@ describe('viewport translation', () => {
       translator.restore();
       expect(option.getAttribute('label')).toBe('网站更新');
       expect(dynamicOption.hasAttribute('label')).toBe(false);
+    } finally {
+      translator.restore();
+    }
+  });
+
+  it('translates and restores a Playerok-style app with a zero-height scrolling body', async () => {
+    document.documentElement.removeAttribute('lang');
+    document.documentElement.setAttribute('translate', 'no');
+    document.head.innerHTML = '<style>html { overflow: visible } body { height: 0; overflow-y: scroll }</style>';
+    document.body.innerHTML = `
+      <div id="app" style="position: fixed; inset: 0">
+        <nav><a id="nav" href="/chats">Чаты</a></nav>
+        <input id="search" placeholder="Поиск игр и приложений" />
+        <header id="heading">Уведомления</header>
+        <div id="pane" style="overflow-y: auto">
+          <span id="message">✅ <b>Номер подтверждён</b>\n\nТеперь вы можете <b>Начать продажу</b>.</span>
+          <span id="time">19:00</span>
+          <button id="sell" type="button">Начать продажу</button>
+          <p id="later">Новое сообщение</p>
+        </div>
+        <textarea>Приватный черновик</textarea>
+      </div>
+    `;
+    vi.spyOn(document.documentElement, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, bottom: 0, right: 1_024, width: 1_024, height: 0,
+    } as DOMRect);
+    vi.spyOn(document.body, 'getBoundingClientRect').mockReturnValue({
+      top: 0, left: 0, bottom: 0, right: 1_024, width: 1_024, height: 0,
+    } as DOMRect);
+    for (const element of document.body.querySelectorAll('*')) setRect(element, 100);
+    const pane = document.querySelector('#pane')!;
+    const message = document.querySelector('#message')!;
+    const bold = message.querySelector('b')!;
+    const later = document.querySelector('#later')!;
+    const search = document.querySelector('#search')!;
+    const sell = document.querySelector<HTMLButtonElement>('#sell')!;
+    setRect(pane, 200, 300, 650, 350);
+    for (const element of pane.querySelectorAll('*')) setRect(element, 250, 320);
+    setRect(later, 580, 320);
+    const onSell = vi.fn();
+    sell.addEventListener('click', onSell);
+    const translations: Record<string, string> = {
+      Чаты: 'Chats',
+      'Поиск игр и приложений': 'Search games and apps',
+      Уведомления: 'Notifications',
+      'Номер подтверждён': 'Phone number verified',
+      'Теперь вы можете': 'You can now',
+      'Начать продажу': 'Start selling',
+      'Новое сообщение': 'New message',
+      'Сообщение поддержки': 'Support message',
+    };
+    mockEmptyCacheAndProvider((text) => translations[text] ?? text);
+    const translator = new PageTranslator(settings, document);
+
+    try {
+      await translator.start();
+      await vi.waitFor(() => {
+        expect(document.querySelector('#nav')).toHaveTextContent('Chats');
+        expect(document.querySelector('#heading')).toHaveTextContent('Notifications');
+        expect(search.getAttribute('placeholder')).toBe('Search games and apps');
+        expect(message).toHaveTextContent('✅ Phone number verified You can now Start selling.');
+        expect(translator.getStatus()).toMatchObject({ state: 'complete', failed: 0, pending: 0 });
+      });
+      expect(message.querySelector('b')).toBe(bold);
+      expect(bold).toHaveTextContent('Phone number verified');
+      sell.click();
+      expect(onSell).toHaveBeenCalledOnce();
+      expect(later).toHaveTextContent('Новое сообщение');
+      const sent = providerRequests().flatMap((request) => request.payload!.segments.map(({ text }) => text));
+      expect(sent).not.toContain('Новое сообщение');
+      expect(sent).not.toContain('19:00');
+      expect(sent).not.toContain('Приватный черновик');
+
+      const inserted = document.createElement('p');
+      inserted.textContent = 'Сообщение поддержки';
+      pane.append(inserted);
+      setRect(inserted, 320, 320);
+      await vi.waitFor(() => expect(inserted).toHaveTextContent('Support message'));
+
+      setRect(later, 400, 320);
+      pane.dispatchEvent(new Event('scroll'));
+      await vi.waitFor(() => expect(later).toHaveTextContent('New message'));
+      translator.restore();
+      expect(document.querySelector('#nav')).toHaveTextContent('Чаты');
+      expect(search.getAttribute('placeholder')).toBe('Поиск игр и приложений');
+      expect(bold).toHaveTextContent('Номер подтверждён');
+      expect(inserted).toHaveTextContent('Сообщение поддержки');
+      expect(later).toHaveTextContent('Новое сообщение');
+      expect(document.querySelector('#time')).toHaveTextContent('19:00');
+      expect(document.querySelector('textarea')!.value).toBe('Приватный черновик');
+      expect(document.documentElement.getAttribute('translate')).toBe('no');
+      expect(getComputedStyle(document.body).overflowY).toBe('scroll');
     } finally {
       translator.restore();
     }
