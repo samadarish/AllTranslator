@@ -19,12 +19,27 @@ import {
   translateDraft,
   translateImage,
 } from '../lib/translation-service';
-import type { BackgroundRequest } from '../lib/types';
+import type { BackgroundRequest, PublicSettingsResponse } from '../lib/types';
 
 const CACHE_ALARM = 'fast-ai-translator-cache-prune';
 const activeTranslations = new Map<string, AbortController>();
 const activeDraftTranslations = new Map<string, AbortController>();
 const activeImageTranslations = new Map<string, AbortController>();
+// Every frame of every tab asks for settings on load; read storage once per change.
+let publicSettingsPromise: Promise<PublicSettingsResponse> | undefined;
+
+function publicSettings(): Promise<PublicSettingsResponse> {
+  publicSettingsPromise ??= Promise.all([loadSettings(), loadSecrets()])
+    .then(([settings, secrets]) => ({
+      settings,
+      configured: isProviderConfigured(settings, secrets),
+    }))
+    .catch((error) => {
+      publicSettingsPromise = undefined;
+      throw error;
+    });
+  return publicSettingsPromise;
+}
 
 function requestKey(requestId: string, generation: number, senderContext: string): string {
   return `${senderContext}:${generation}:${requestId}`;
@@ -46,6 +61,7 @@ export default defineBackground(() => {
       areaName === 'local' &&
       (STORAGE_KEYS.settings in changes || STORAGE_KEYS.secrets in changes)
     ) {
+      publicSettingsPromise = undefined;
       invalidateTranslationContext();
     }
   });
@@ -56,10 +72,7 @@ export default defineBackground(() => {
     const senderContext = `${sender.tab?.id ?? 'extension'}:${sender.frameId ?? 0}`;
     switch (request.type) {
       case 'GET_PUBLIC_SETTINGS':
-        return Promise.all([loadSettings(), loadSecrets()]).then(([settings, secrets]) => ({
-          settings,
-          configured: isProviderConfigured(settings, secrets),
-        }));
+        return publicSettings();
       case 'LIST_MODELS':
         return withProviderKeepAlive(() => listModels(request.draft)).then((models) => ({ models }));
       case 'TEST_CONNECTION':

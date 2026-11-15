@@ -5,6 +5,7 @@ Fast AI Translator is a Chrome and Edge extension that translates visible websit
 ## Features
 
 - Fast translation of all safe, visible viewport text, including sidebars and navigation
+- Content inside embedded frames (iframes, including `about:blank` and `blob:` frames), translated once the frame is on screen
 - OpenAI-compatible `/v1/models` and `/v1/chat/completions` support
 - Dynamic page and single-page application updates
 - Mixed-language application support, including virtualized Telegram messages
@@ -12,10 +13,11 @@ Fast AI Translator is a Chrome and Edge extension that translates visible websit
 - In-place translation without removing links or formatting
 - One-click restoration of original text
 - Local translation memory with model-aware cache keys
-- English popup and settings interface
+- Popup with live progress across every frame, a per-site on/off switch, and quick feature toggles
+- Light and dark themes for the popup, settings, and on-page controls, following the system setting
 - Domain exclusions, request concurrency controls, and local-only API key storage
 - Turbo batching with 8 concurrent requests by default, a maximum of 24, and automatic rate-limit backoff
-- Apple-red pending feedback followed by a brief apple-green success flash
+- Red blinking text while a translation is pending, followed by a brief green flash once it is translated
 - An opt-in writing control for selected text or complete drafts, with preview and confirm-to-replace behavior
 - Common global and Indian writing targets, custom language codes, and per-host target memory
 - A manual image control that translates text in the selected visible webpage image into a preview
@@ -39,6 +41,18 @@ Page translation also translates native dropdown option and group labels into En
 Hover or focus a substantial webpage image and select its Languages control. The extension captures the visible part of that image only after the control is selected, translates readable text into English by default, and shows a text preview. Change the target from the searchable language picker, then choose **Copy**. Images are never modified and no action is submitted automatically.
 
 High-detail image translation can take longer than page text. Increase **Request timeout (seconds)** under **Provider connection** when your model is slow, then save and retry. Retry reuses the in-memory image crop instead of capturing the page again.
+
+Images inside embedded frames can be translated when every frame between the image and the page is from the same site, because the extension must know where the frame sits on screen to crop the capture. The image control is not shown in frames embedded from other sites.
+
+## Embedded frames and the popup
+
+Many apps render their main content inside an iframe. The extension runs in every frame of a page, skips tiny frames such as tracking pixels, and starts translating a frame only when it scrolls into view. **Translate this page** and **Restore original** in the popup apply to every frame, and the progress shown combines all of them.
+
+Use the **This site** switch in the popup to turn translation off for the current site. It adds the site to **Excluded domains** in Settings; switching it back on removes the entry.
+
+## Performance
+
+Translation is limited to text on screen. Scans cache style and layout reads for the duration of each pass, skip hidden subtrees and content far outside the viewport, and wait for scrolling to pause briefly (at most about a quarter of a second) before rescanning. Rescans caused only by class or style changes, such as animations, run at most every 250 ms. On-page controls are created only when their feature is enabled.
 
 ## Slow providers and request timeout
 
@@ -74,6 +88,8 @@ ZIP packages can be generated with `npm run zip` and `npm run zip:edge`.
 4. Select `.output/chrome-mv3` for Chrome or `.output/edge-mv3` for Edge.
 5. Open **Fast AI Translator** and select **Configure provider**.
 
+After updating an unpacked build, select **Reload** on the extension card and refresh open tabs so the new content script is used.
+
 ## Configure Sub2API
 
 1. Enter the hosted API base URL, with or without `/v1`.
@@ -87,4 +103,4 @@ ZIP packages can be generated with `npm run zip` and `npm run zip:edge`.
 
 The API key is stored in browser extension storage. It is never committed to this repository or inserted into website JavaScript. Page text is sent to the configured provider when translation is enabled. Draft translations are cached only in bounded extension memory; persistent storage contains only the selected target language for recently used hostnames, never draft content.
 
-The extension requests access to all webpages for page translation and browser-supported image capture, while its content scripts remain limited to HTTP and HTTPS pages. Image capture is manual and starts only after selecting an image's Languages control. The selected image crop and translated image text are held only in bounded extension memory and are never written to persistent storage.
+The extension requests access to all webpages for page translation and browser-supported image capture, while its content scripts remain limited to HTTP and HTTPS pages and the frames they embed. The `scripting` permission lets the popup read translation progress from every frame; it adds no browser warning. Image capture is manual and starts only after selecting an image's Languages control. The selected image crop and translated image text are held only in bounded extension memory and are never written to persistent storage.

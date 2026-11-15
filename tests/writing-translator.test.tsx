@@ -319,4 +319,25 @@ describe('writing translator controller', () => {
     fireEvent.click(retry);
     await vi.waitFor(() => expect(editor.value).toBe('mundo'));
   });
+
+  it('adds nothing to the page until the writing translator is enabled', () => {
+    translator = new WritingTranslator(document);
+    expect(document.querySelector('[data-fast-ai-translator="writing-ui"]')).toBeNull();
+    translator.setEnabled(true);
+    expect(document.querySelector('[data-fast-ai-translator="writing-ui"]')).not.toBeNull();
+  });
+
+  it('restores its control if the page removes the overlay host', async () => {
+    document.body.innerHTML = '<textarea>Hello</textarea>';
+    const textarea = document.querySelector('textarea')!;
+    translator = new WritingTranslator(document);
+    translator.setEnabled(true);
+    document.querySelector('[data-fast-ai-translator="writing-ui"]')!.remove();
+
+    fireEvent.focusIn(textarea);
+    await vi.waitFor(() =>
+      expect(writingShadow().querySelector('[aria-label="Translate writing"]')).not.toBeNull(),
+    );
+  });
+
 });

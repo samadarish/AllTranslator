@@ -315,4 +315,27 @@ describe('image translator controller', () => {
       value: clipboard,
     });
   });
+
+  it('adds nothing to the page until the image translator is enabled', () => {
+    translator = new ImageTranslator(document);
+    expect(document.querySelector('[data-fast-ai-translator="image-ui"]')).toBeNull();
+    expect(translator.canCaptureImages()).toBe(true);
+    translator.setEnabled(true);
+    expect(document.querySelector('[data-fast-ai-translator="image-ui"]')).not.toBeNull();
+  });
+
+  it('hit-tests a burst of pointer moves once per frame', async () => {
+    const image = addImage();
+    const measure = vi.spyOn(image, 'getBoundingClientRect');
+    translator = new ImageTranslator(document);
+    translator.setEnabled(true);
+
+    for (let index = 0; index < 20; index += 1) fireEvent.pointerMove(image);
+    await vi.waitFor(() =>
+      expect(imageShadow().querySelector('[aria-label="Translate image"]')).not.toBeNull(),
+    );
+    // One eligibility check and one positioning pass, not one per event.
+    expect(measure.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
 });

@@ -2,9 +2,11 @@ import {
   AlertCircle,
   Check,
   Copy,
+  ImageOff,
   Languages,
   LoaderCircle,
   RefreshCw,
+  ScanText,
   X,
 } from 'lucide-react';
 import type { CSSProperties } from 'react';
@@ -18,6 +20,8 @@ import type {
   TargetLanguage,
 } from './types';
 import { DEFAULT_WRITING_TARGET, validateTargetLanguage } from './writing-languages';
+import { mapRectToTopViewport, topViewportGeometry } from './frame-geometry';
+import { createOverlayHost, ensureOverlayAttached, OVERLAY_BASE_CSS } from './overlay-styles';
 
 type ImageTranslationPhase =
   | 'idle'
@@ -53,190 +57,26 @@ interface ImageTranslatorViewProps {
   onTarget: (target: TargetLanguage) => void;
 }
 
-const IMAGE_UI_CSS = `
-:host {
-  all: initial;
-  color: #17201e;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  letter-spacing: 0;
-}
-* { box-sizing: border-box; }
-button, input { font: inherit; letter-spacing: 0; }
-button { cursor: pointer; }
-.image-shell { position: fixed; inset: 0; pointer-events: none; }
-.image-button {
-  position: fixed;
-  display: grid;
-  width: 30px;
-  height: 30px;
-  place-items: center;
-  border: 1px solid rgb(255 255 255 / 72%);
-  border-radius: 7px;
-  color: #fff;
-  background: #183b36;
-  box-shadow: 0 3px 12px rgb(20 31 28 / 28%);
-  pointer-events: auto;
-}
-.image-button:hover { background: #24564e; }
-.image-button:focus-visible,
-.icon-button:focus-visible,
-.target-button:focus-visible,
-.language-option:focus-visible,
-.command:focus-visible,
-input:focus-visible {
-  outline: 2px solid #5cae96;
-  outline-offset: 2px;
-}
-.popover {
-  position: fixed;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  width: min(400px, calc(100vw - 16px));
-  max-height: min(520px, calc(100vh - 16px));
-  overflow: visible;
-  border: 1px solid #cbd4d0;
-  border-radius: 8px;
-  color: #17201e;
-  background: #fff;
-  box-shadow: 0 12px 34px rgb(20 31 28 / 24%);
-  pointer-events: auto;
-}
-.popover-header {
-  display: flex;
-  min-height: 48px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 9px 8px 12px;
-  border-bottom: 1px solid #e0e5e2;
-  border-radius: 7px 7px 0 0;
-  background: #fff;
-}
-.target-wrap { position: relative; min-width: 0; }
-.target-button {
-  display: inline-flex;
-  min-width: 0;
-  height: 32px;
-  align-items: center;
-  gap: 7px;
-  border: 1px solid #cbd4d0;
-  border-radius: 6px;
-  padding: 0 9px;
-  color: #24443d;
-  background: #f7faf8;
-  font-size: 12px;
-  font-weight: 650;
-}
-.target-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.icon-button {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  color: #5e6b67;
-  background: transparent;
-}
-.icon-button:hover { color: #213c36; background: #edf3f0; }
-.picker {
-  position: absolute;
-  top: 38px;
-  left: 0;
-  z-index: 2;
-  display: grid;
-  width: min(320px, calc(100vw - 42px));
-  overflow: hidden;
-  border: 1px solid #cbd4d0;
-  border-radius: 7px;
-  background: #fff;
-  box-shadow: 0 8px 24px rgb(20 31 28 / 20%);
-}
-.search-row { position: relative; padding: 8px; border-bottom: 1px solid #e3e8e5; }
-.search-row svg { position: absolute; top: 16px; left: 17px; color: #6d7975; }
-.search-row input,
-.custom-grid input {
-  width: 100%;
-  height: 32px;
-  border: 1px solid #cbd4d0;
-  border-radius: 5px;
-  color: #17201e;
-  background: #fff;
-  font-size: 12px;
-}
-.search-row input { padding: 0 9px 0 31px; }
-.language-list { max-height: 184px; overflow: auto; padding: 4px; }
-.language-option {
-  display: flex;
-  width: 100%;
-  min-height: 32px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border: 0;
-  border-radius: 5px;
-  padding: 0 8px;
-  color: #25332f;
-  background: transparent;
-  font-size: 12px;
-  text-align: left;
-}
-.language-option:hover, .language-option.selected { background: #edf4f1; }
-.language-option small { color: #78837f; font-size: 10px; }
-.custom-toggle { border-top: 1px solid #e3e8e5; color: #315c52; font-weight: 650; }
-.custom-grid { display: grid; grid-template-columns: 1fr 88px; gap: 7px; padding: 8px; border-top: 1px solid #e3e8e5; }
-.custom-grid input { padding: 0 8px; }
-.custom-grid .custom-error { grid-column: 1 / -1; margin: 0; color: #a53a32; font-size: 10px; line-height: 1.35; }
-.custom-grid .command { grid-column: 1 / -1; justify-self: end; }
-.preview-area {
-  min-height: 154px;
-  overflow: auto;
-  padding: 14px;
-  font-size: 13px;
-  line-height: 1.5;
-}
-.preview-meta { display: flex; align-items: center; gap: 7px; margin: 0 0 8px; }
-.preview-label { color: #697570; font-size: 10px; font-weight: 700; text-transform: uppercase; }
-.source-language { border-radius: 4px; padding: 2px 6px; color: #315b50; background: #edf4f1; font-size: 10px; }
-.preview-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.status-line { display: flex; min-height: 112px; align-items: center; justify-content: center; gap: 8px; color: #5e6a66; text-align: center; }
-.status-error { align-items: flex-start; color: #96372f; text-align: left; }
-.error-block { display: grid; gap: 12px; justify-items: start; }
-.error-copy { display: flex; gap: 8px; line-height: 1.4; }
-.popover-footer {
-  display: flex;
-  min-height: 50px;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 8px 10px;
-  border-top: 1px solid #e0e5e2;
-  border-radius: 0 0 7px 7px;
-  background: #f8faf9;
-}
-.command {
-  display: inline-flex;
-  min-height: 32px;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 1px solid #c9d2ce;
-  border-radius: 6px;
-  padding: 0 11px;
-  color: #34443f;
-  background: #fff;
-  font-size: 11px;
-  font-weight: 650;
-}
-.command:hover:not(:disabled) { border-color: #93a69f; background: #f5f8f6; }
-.command-primary { border-color: #183b36; color: #fff; background: #183b36; }
-.command-primary:hover:not(:disabled) { border-color: #24564e; background: #24564e; }
-.command:disabled { cursor: not-allowed; opacity: .45; }
-.spin { animation: image-spin 850ms linear infinite; }
-@keyframes image-spin { to { transform: rotate(360deg); } }
-@media (max-width: 440px) { .popover { width: calc(100vw - 16px); } }
+const IMAGE_UI_CSS = `${OVERLAY_BASE_CSS}
+.image-button { width: 30px; height: 30px; border-radius: 9px; }
 `;
+
+function imageSubtitle(props: ImageTranslatorViewProps): string {
+  switch (props.phase) {
+    case 'capturing':
+      return 'Capturing the visible image';
+    case 'loading':
+      return 'Reading text in the image';
+    case 'success':
+      return props.sourceLanguage ? `From ${props.sourceLanguage}` : 'Text found';
+    case 'empty':
+      return 'No readable text';
+    case 'error':
+      return 'Something went wrong';
+    default:
+      return 'Visible part of the image';
+  }
+}
 
 function ImageTranslatorView(props: ImageTranslatorViewProps) {
   if (!props.visible) return null;
@@ -251,11 +91,12 @@ function ImageTranslatorView(props: ImageTranslatorViewProps) {
       ? {}
       : { bottom: props.position.popoverBottom }),
   };
+  const busy = props.phase === 'capturing' || props.phase === 'loading';
 
   return (
-    <div className="image-shell">
+    <div className="overlay-shell image-shell">
       <button
-        className="image-button"
+        className="fab image-button"
         type="button"
         style={iconStyle}
         title="Translate image"
@@ -270,7 +111,7 @@ function ImageTranslatorView(props: ImageTranslatorViewProps) {
           props.onOpen();
         }}
       >
-        <Languages size={16} />
+        <Languages size={16} strokeWidth={2.2} />
       </button>
 
       {props.open && (
@@ -281,6 +122,13 @@ function ImageTranslatorView(props: ImageTranslatorViewProps) {
           aria-label="Image translator"
         >
           <header className="popover-header">
+            <span className="brand-badge" aria-hidden="true">
+              <ScanText size={14} strokeWidth={2.2} />
+            </span>
+            <div className="header-copy">
+              <span className="header-title">Translate image</span>
+              <span className="header-subtitle">{imageSubtitle(props)}</span>
+            </div>
             <TargetLanguagePicker target={props.target} onTarget={props.onTarget} />
             <button
               className="icon-button"
@@ -289,28 +137,29 @@ function ImageTranslatorView(props: ImageTranslatorViewProps) {
               aria-label="Close image translator"
               onClick={props.onClose}
             >
-              <X size={17} />
+              <X size={16} />
             </button>
           </header>
 
           <div className="preview-area" aria-live="polite">
-            {props.phase === 'capturing' && (
+            {busy && (
               <div className="status-line">
-                <LoaderCircle className="spin" size={18} />
-                <span>Preparing image...</span>
-              </div>
-            )}
-            {props.phase === 'loading' && (
-              <div className="status-line">
-                <LoaderCircle className="spin" size={18} />
-                <span>Translating image...</span>
+                <div className="skeleton" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </div>
+                <span className="status-row">
+                  <LoaderCircle className="spin" size={15} />
+                  {props.phase === 'capturing' ? 'Preparing image...' : 'Translating image...'}
+                </span>
               </div>
             )}
             {props.phase === 'error' && (
               <div className="status-line status-error">
                 <div className="error-block">
                   <div className="error-copy">
-                    <AlertCircle size={17} />
+                    <AlertCircle size={16} />
                     <span>{props.error}</span>
                   </div>
                   <button
@@ -326,7 +175,10 @@ function ImageTranslatorView(props: ImageTranslatorViewProps) {
               </div>
             )}
             {props.phase === 'empty' && (
-              <div className="status-line">No readable text found in this image.</div>
+              <div className="status-line empty-state">
+                <ImageOff size={20} />
+                <span>No readable text found in this image.</span>
+              </div>
             )}
             {props.phase === 'success' && (
               <>
@@ -343,11 +195,11 @@ function ImageTranslatorView(props: ImageTranslatorViewProps) {
 
           <footer className="popover-footer">
             <button className="command" type="button" onClick={props.onClose}>
-              {props.phase === 'capturing' || props.phase === 'loading' ? 'Cancel' : 'Close'}
+              {busy ? 'Cancel' : 'Close'}
             </button>
             {props.phase === 'success' && (
               <button className="command command-primary" type="button" onClick={props.onCopy}>
-                {props.copied ? <Check size={14} /> : <Copy size={14} />}
+                {props.copied ? <Check size={14} strokeWidth={2.4} /> : <Copy size={14} />}
                 {props.copied ? 'Copied' : 'Copy'}
               </button>
             )}
@@ -374,9 +226,14 @@ function waitForPaint(document: Document): Promise<void> {
 }
 
 export class ImageTranslator {
-  private readonly host: HTMLDivElement;
-  private readonly root: Root;
+  // Created on first enable, so frames where the feature is off stay untouched.
+  private host?: HTMLDivElement;
+  private root?: Root;
   private readonly mutationObserver: MutationObserver;
+  private pointerFrame?: number;
+  private pendingPointerPath?: EventTarget[];
+  private lastPointerTarget?: EventTarget | null;
+  private viewportFrame?: number;
   private enabled = false;
   private image?: HTMLImageElement;
   private open = false;
@@ -400,21 +257,39 @@ export class ImageTranslator {
     popoverTop: 46,
   };
 
+  /**
+   * Pointer moves arrive far faster than frames. Remember only the latest
+   * path (it is empty once dispatch ends) and hit-test it once per frame;
+   * skip the work entirely while the pointer stays over the same element.
+   */
   private readonly handlePointerMove = (event: PointerEvent) => {
-    const path = event.composedPath();
-    if (path.includes(this.host) || this.open) return;
-    const image = findEligibleImage(path, this.document.defaultView);
-    if (image) this.setImage(image);
-    else this.clearImage();
+    if (this.open) return;
+    const target = event.composedPath()[0] ?? event.target;
+    if (target === this.lastPointerTarget && this.pointerFrame === undefined) return;
+    this.lastPointerTarget = target;
+    this.pendingPointerPath = event.composedPath();
+    if (this.pointerFrame !== undefined) return;
+    const view = this.document.defaultView;
+    const run = () => {
+      this.pointerFrame = undefined;
+      const path = this.pendingPointerPath;
+      this.pendingPointerPath = undefined;
+      if (path) this.inspectPath(path);
+    };
+    if (!view) run();
+    else this.pointerFrame = view.requestAnimationFrame(run);
   };
 
   private readonly handleFocusIn = (event: FocusEvent) => {
-    const path = event.composedPath();
-    if (path.includes(this.host) || this.open) return;
+    this.inspectPath(event.composedPath());
+  };
+
+  private inspectPath(path: EventTarget[]): void {
+    if ((this.host && path.includes(this.host)) || this.open || !this.enabled) return;
     const image = findEligibleImage(path, this.document.defaultView);
     if (image) this.setImage(image);
     else this.clearImage();
-  };
+  }
 
   private readonly handleKeyDown = (event: KeyboardEvent) => {
     if (event.key !== 'Escape' || !this.open) return;
@@ -424,42 +299,55 @@ export class ImageTranslator {
   };
 
   private readonly handleViewportChange = () => {
-    if (!this.image) return;
-    if (!isEligibleImage(this.image, this.document.defaultView)) {
-      this.clearImage();
-      return;
-    }
-    this.updatePosition();
-    this.render();
+    if (!this.image || this.viewportFrame !== undefined) return;
+    const view = this.document.defaultView;
+    const run = () => {
+      this.viewportFrame = undefined;
+      if (!this.image) return;
+      if (!isEligibleImage(this.image, this.document.defaultView)) {
+        this.clearImage();
+        return;
+      }
+      this.updatePosition();
+      this.render();
+    };
+    if (!view) run();
+    else this.viewportFrame = view.requestAnimationFrame(run);
   };
 
   constructor(private readonly document: Document) {
-    this.host = document.createElement('div');
-    this.host.setAttribute('data-fast-ai-translator', 'image-ui');
-    Object.assign(this.host.style, {
-      all: 'initial',
-      position: 'fixed',
-      inset: '0',
-      zIndex: '2147483646',
-      pointerEvents: 'none',
-    });
-    const shadow = this.host.attachShadow({ mode: 'open' });
-    const style = document.createElement('style');
-    style.textContent = IMAGE_UI_CSS;
-    const mount = document.createElement('div');
-    shadow.append(style, mount);
-    (document.documentElement ?? document.body).append(this.host);
-    this.root = createRoot(mount);
     this.mutationObserver = new MutationObserver(() => {
       if (this.image && !this.image.isConnected) this.clearImage();
     });
-    this.render();
+  }
+
+  /**
+   * Images can be captured only when this frame's position in the browser
+   * viewport is known: always for the top frame, and for embedded frames whose
+   * ancestors are all same-origin.
+   */
+  canCaptureImages(): boolean {
+    return Boolean(topViewportGeometry(this.document.defaultView));
+  }
+
+  private ensureHost(): void {
+    if (this.host) return;
+    const { host, mount } = createOverlayHost(
+      this.document,
+      'image-ui',
+      '2147483646',
+      IMAGE_UI_CSS,
+    );
+    this.host = host;
+    (this.document.documentElement ?? this.document.body).append(host);
+    this.root = createRoot(mount);
   }
 
   setEnabled(enabled: boolean): void {
     if (enabled === this.enabled) return;
     this.enabled = enabled;
     if (enabled) {
+      this.ensureHost();
       this.document.addEventListener('pointermove', this.handlePointerMove, true);
       this.document.addEventListener('focusin', this.handleFocusIn, true);
       this.document.addEventListener('keydown', this.handleKeyDown, true);
@@ -473,6 +361,13 @@ export class ImageTranslator {
       this.document.removeEventListener('scroll', this.handleViewportChange, true);
       this.document.defaultView?.removeEventListener('resize', this.handleViewportChange);
       this.mutationObserver.disconnect();
+      const view = this.document.defaultView;
+      if (this.pointerFrame !== undefined) view?.cancelAnimationFrame(this.pointerFrame);
+      if (this.viewportFrame !== undefined) view?.cancelAnimationFrame(this.viewportFrame);
+      this.pointerFrame = undefined;
+      this.viewportFrame = undefined;
+      this.pendingPointerPath = undefined;
+      this.lastPointerTarget = undefined;
       this.clearImage();
     }
     this.render();
@@ -482,8 +377,10 @@ export class ImageTranslator {
     this.setEnabled(false);
     if (this.cooldownTimer) clearTimeout(this.cooldownTimer);
     if (this.copiedTimer) clearTimeout(this.copiedTimer);
-    this.root.unmount();
-    this.host.remove();
+    this.root?.unmount();
+    this.host?.remove();
+    this.root = undefined;
+    this.host = undefined;
   }
 
   private setImage(image: HTMLImageElement): void {
@@ -500,19 +397,22 @@ export class ImageTranslator {
 
   private clearImage(): void {
     if (!this.image && !this.open) return;
+    // Let the next pointer move over the same element be inspected again.
+    this.lastPointerTarget = undefined;
     this.cancelActiveRequest();
     this.activeCaptureId = undefined;
     this.image = undefined;
     this.open = false;
     this.resetRequestState();
     this.observeMutations();
-    this.host.style.visibility = '';
+    if (this.host) this.host.style.visibility = '';
     this.render();
   }
 
+  /** Watches for the targeted image being removed; idle when no image is targeted. */
   private observeMutations(): void {
     this.mutationObserver.disconnect();
-    if (!this.enabled) return;
+    if (!this.enabled || !this.image) return;
     this.mutationObserver.observe(this.document, { childList: true, subtree: true });
     const root = this.image?.getRootNode();
     if (root instanceof ShadowRoot) {
@@ -540,7 +440,7 @@ export class ImageTranslator {
     const viewportHeight = Math.max(1, view?.innerHeight ?? 1);
     const iconLeft = Math.max(8, Math.min(viewportWidth - 38, rect.right - 38));
     const iconTop = Math.max(8, Math.min(viewportHeight - 38, rect.top + 8));
-    const popoverWidth = Math.min(400, viewportWidth - 16);
+    const popoverWidth = Math.min(392, viewportWidth - 16);
     const popoverLeft = Math.max(
       8,
       Math.min(viewportWidth - popoverWidth - 8, rect.right - popoverWidth),
@@ -576,23 +476,30 @@ export class ImageTranslator {
     this.imageDataUrl = undefined;
     this.error = '';
     this.render();
-    this.host.style.visibility = 'hidden';
+    if (this.host) this.host.style.visibility = 'hidden';
 
     try {
       await waitForPaint(this.document);
       if (this.activeCaptureId !== requestId || this.image !== image) return;
-      const rect = image.getBoundingClientRect();
+      // Tab screenshots cover the top-level viewport, so map this frame's
+      // coordinates into it and crop to what the frame actually shows.
+      const view = this.document.defaultView;
+      const geometry = topViewportGeometry(view);
+      if (!geometry) throw new Error('Images inside this embedded frame cannot be captured.');
+      const area = mapRectToTopViewport(
+        image.getBoundingClientRect(),
+        Math.max(1, view?.innerWidth ?? 1),
+        Math.max(1, view?.innerHeight ?? 1),
+        geometry,
+      );
       const response = (await browser.runtime.sendMessage({
         type: 'CAPTURE_IMAGE',
         payload: {
           requestId,
           area: {
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            height: rect.height,
-            viewportWidth: Math.max(1, this.document.defaultView?.innerWidth ?? 1),
-            viewportHeight: Math.max(1, this.document.defaultView?.innerHeight ?? 1),
+            ...area,
+            viewportWidth: geometry.viewportWidth,
+            viewportHeight: geometry.viewportHeight,
           },
         },
       })) as ImageCaptureResponse;
@@ -611,7 +518,7 @@ export class ImageTranslator {
       this.phase = 'error';
       this.error = readableError(error);
     } finally {
-      this.host.style.visibility = '';
+      if (this.host) this.host.style.visibility = '';
       this.render();
     }
   }
@@ -755,15 +662,18 @@ export class ImageTranslator {
     this.sourceLanguage = '';
     this.error = '';
     this.copied = false;
-    this.host.style.visibility = '';
+    if (this.host) this.host.style.visibility = '';
     this.updatePosition();
     this.render();
   };
 
   private render(): void {
+    if (!this.root || !this.host) return;
+    const visible = this.enabled && Boolean(this.image);
+    if (visible) ensureOverlayAttached(this.document, this.host);
     this.root.render(
       <ImageTranslatorView
-        visible={this.enabled && Boolean(this.image)}
+        visible={visible}
         open={this.open}
         phase={this.phase}
         position={this.position}

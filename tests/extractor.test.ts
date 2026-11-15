@@ -629,3 +629,114 @@ describe('DOM extraction', () => {
     expect(sources).toContain('影子根内容');
   });
 });
+
+describe('visible scan pruning', () => {
+  async function collectAll(): Promise<string[]> {
+    const collector = createVisibleCandidateCollector(document, 'zh', nextId, true, {
+      maxSegments: Number.POSITIVE_INFINITY,
+      maxCharacters: Number.POSITIVE_INFINITY,
+      nodesPerSlice: 500,
+      timeBudgetMs: 100,
+    });
+    const sources: string[] = [];
+    let result;
+    do {
+      result = await collector.nextSlice();
+      sources.push(...result.candidates.map((candidate) => candidate.source));
+    } while (!result.done);
+    return sources;
+  }
+
+  function mockMeasuredTextRects(rectsByText: Record<string, DOMRect[]>): string[] {
+    const measured: string[] = [];
+    vi.spyOn(document, 'createRange').mockImplementation(() => {
+      let selected: Node | undefined;
+      return {
+        selectNodeContents: (node: Node) => {
+          selected = node;
+          measured.push(node.textContent ?? '');
+        },
+        getClientRects: () => rectsByText[selected?.textContent ?? ''] ?? [],
+      } as unknown as Range;
+    });
+    return measured;
+  }
+
+  it('skips subtrees far outside the viewport without measuring their text', async () => {
+    document.body.innerHTML = `
+      <main>
+        <p id="near">附近的内容</p>
+        <section id="far"><p>远处的内容</p><p>更远的内容</p></section>
+      </main>
+    `;
+    setRect(document.querySelector('main')!, 0, 0, 900, 6_000);
+    setRect(document.querySelector('#far')!, 5_000, 0, 900, 400);
+    const measured = mockMeasuredTextRects({
+      附近的内容: [domRect(100, 20, 200, 24)],
+      远处的内容: [domRect(5_010, 20, 200, 24)],
+      更远的内容: [domRect(5_040, 20, 200, 24)],
+    });
+
+    expect(await collectAll()).toEqual(['附近的内容']);
+    expect(measured).not.toContain('远处的内容');
+    expect(measured).not.toContain('更远的内容');
+  });
+
+  it('still walks far ancestors of fixed content that is painted on screen', async () => {
+    document.body.innerHTML = `
+      <main><p>附近的内容</p></main>
+      <footer id="footer"><div id="banner" style="position: fixed"><span>隐私提示</span></div></footer>
+    `;
+    const footer = document.querySelector('#footer')!;
+    const banner = document.querySelector('#banner')!;
+    setRect(document.querySelector('main')!, 0, 0, 900, 700);
+    setRect(footer, 5_000, 0, 900, 200);
+    setRect(banner, 700, 0, 900, 60);
+    mockMeasuredTextRects({
+      附近的内容: [domRect(100, 20, 200, 24)],
+      隐私提示: [domRect(710, 20, 200, 24)],
+    });
+
+    // Without a hit test the footer looks far away and is skipped.
+    expect(await collectAll()).toEqual(['附近的内容']);
+
+    Object.defineProperty(document, 'elementsFromPoint', {
+      configurable: true,
+      value: (_x: number, y: number) =>
+        y > 600 ? [banner, footer, document.body, document.documentElement] : [],
+    });
+    try {
+      expect(await collectAll()).toEqual(['附近的内容', '隐私提示']);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).elementsFromPoint;
+    }
+  });
+
+  it('reads each ancestor style once per pass instead of once per text node', async () => {
+    document.body.innerHTML = `<main><div><div><div><ul>${Array.from(
+      { length: 20 },
+      (_, index) => `<li>消息内容 ${index}</li>`,
+    ).join('')}</ul></div></div></div></main>`;
+    setRect(document.querySelector('main')!, 0, 0, 900, 700);
+    mockMeasuredTextRects(
+      Object.fromEntries(
+        Array.from({ length: 20 }, (_, index) => [`消息内容 ${index}`, [domRect(10 + index * 20, 20, 200, 18)]]),
+      ),
+    );
+    const getComputedStyle = vi.spyOn(window, 'getComputedStyle');
+
+    const collector = createVisibleCandidateCollector(document, 'zh', nextId, true, {
+      maxSegments: Number.POSITIVE_INFINITY,
+      maxCharacters: Number.POSITIVE_INFINITY,
+      sliceSize: 30,
+      prioritySliceSize: 30,
+      nodesPerSlice: 500,
+      timeBudgetMs: 100,
+    });
+    const slice = await collector.nextSlice();
+
+    expect(slice.candidates).toHaveLength(20);
+    // 20 list items, 4 wrappers, main, body, html: one read each, not ~8 per item.
+    expect(getComputedStyle.mock.calls.length).toBeLessThan(60);
+  });
+});

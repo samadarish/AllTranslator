@@ -7,7 +7,8 @@ export default defineConfig({
     description: '__MSG_extensionDescription__',
     default_locale: 'en',
     minimum_chrome_version: '110',
-    permissions: ['activeTab', 'alarms', 'storage'],
+    // scripting lets the popup collect status from every frame on the page.
+    permissions: ['activeTab', 'alarms', 'scripting', 'storage'],
     host_permissions: ['<all_urls>'],
     incognito: 'not_allowed',
     action: {

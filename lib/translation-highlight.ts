@@ -352,7 +352,13 @@ export class TranslationHighlightFeedback {
   }
 
   private ensureStyle(root: Document | ShadowRoot): void {
-    if (this.styles.has(root)) return;
+    const existing = this.styles.get(root);
+    if (existing?.isConnected) return;
+    // Some single-page apps rebuild <head>; reattach the same sheet when that happens.
+    if (existing) {
+      this.attachStyle(root, existing);
+      return;
+    }
     const style = this.document.createElement('style');
     style.setAttribute(OWNER_ATTRIBUTE, 'translation-highlight');
     style.textContent = `
@@ -383,12 +389,16 @@ export class TranslationHighlightFeedback {
   50% { opacity: 0.48; }
 }
 `;
+    this.attachStyle(root, style);
+    this.styles.set(root, style);
+  }
+
+  private attachStyle(root: Document | ShadowRoot, style: HTMLStyleElement): void {
     if (root.nodeType === Node.DOCUMENT_NODE) {
       const rootDocument = root as Document;
       (rootDocument.head ?? rootDocument.documentElement).append(style);
     } else {
       root.append(style);
     }
-    this.styles.set(root, style);
   }
 }

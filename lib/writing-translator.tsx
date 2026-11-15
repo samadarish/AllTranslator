@@ -1,5 +1,6 @@
 import {
   AlertCircle,
+  Check,
   Languages,
   LoaderCircle,
   RefreshCw,
@@ -25,6 +26,7 @@ import {
 import { loadWritingTarget, rememberWritingTarget } from './writing-preferences';
 import { TargetLanguagePicker } from './target-language-picker';
 import { normalizeWritingShortcuts } from './writing-shortcuts';
+import { createOverlayHost, ensureOverlayAttached, OVERLAY_BASE_CSS } from './overlay-styles';
 
 type TranslationPhase = 'idle' | 'loading' | 'success' | 'error';
 
@@ -54,192 +56,19 @@ interface WritingTranslatorViewProps {
   onTarget: (target: TargetLanguage) => void;
 }
 
-const WRITING_UI_CSS = `
-:host {
-  all: initial;
-  color: #17201e;
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  letter-spacing: 0;
-}
-* { box-sizing: border-box; }
-button, input { font: inherit; letter-spacing: 0; }
-button { cursor: pointer; }
-.writing-shell { position: fixed; inset: 0; pointer-events: none; }
-.writing-button {
-  position: fixed;
-  display: grid;
-  width: 32px;
-  height: 32px;
-  place-items: center;
-  border: 1px solid #c8d2ce;
-  border-radius: 7px;
-  color: #fff;
-  background: #183b36;
-  box-shadow: 0 3px 12px rgb(20 31 28 / 22%);
-  pointer-events: auto;
-}
-.writing-button:hover { background: #24564e; }
-.writing-button:focus-visible,
-.icon-button:focus-visible,
-.target-button:focus-visible,
-.language-option:focus-visible,
-.command:focus-visible,
-input:focus-visible {
-  outline: 2px solid #5cae96;
-  outline-offset: 2px;
-}
-.popover {
-  position: fixed;
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr) auto;
-  width: min(390px, calc(100vw - 16px));
-  max-height: min(520px, calc(100vh - 16px));
-  overflow: visible;
-  border: 1px solid #cbd4d0;
-  border-radius: 8px;
-  color: #17201e;
-  background: #fff;
-  box-shadow: 0 12px 34px rgb(20 31 28 / 24%);
-  pointer-events: auto;
-}
-.popover-header {
-  display: flex;
-  min-height: 48px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 9px 8px 12px;
-  border-bottom: 1px solid #e0e5e2;
-  border-radius: 7px 7px 0 0;
-  background: #fff;
-}
-.target-wrap { position: relative; min-width: 0; }
-.target-button {
-  display: inline-flex;
-  min-width: 0;
-  height: 32px;
-  align-items: center;
-  gap: 7px;
-  border: 1px solid #cbd4d0;
-  border-radius: 6px;
-  padding: 0 9px;
-  color: #24443d;
-  background: #f7faf8;
-  font-size: 12px;
-  font-weight: 650;
-}
-.target-button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.icon-button {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 0;
-  border-radius: 6px;
-  color: #5e6b67;
-  background: transparent;
-}
-.icon-button:hover { color: #213c36; background: #edf3f0; }
-.picker {
-  position: absolute;
-  top: 38px;
-  left: 0;
-  z-index: 2;
-  display: grid;
-  width: min(320px, calc(100vw - 42px));
-  overflow: hidden;
-  border: 1px solid #cbd4d0;
-  border-radius: 7px;
-  background: #fff;
-  box-shadow: 0 8px 24px rgb(20 31 28 / 20%);
-}
-.search-row { position: relative; padding: 8px; border-bottom: 1px solid #e3e8e5; }
-.search-row svg { position: absolute; top: 16px; left: 17px; color: #6d7975; }
-.search-row input,
-.custom-grid input {
-  width: 100%;
-  height: 32px;
-  border: 1px solid #cbd4d0;
-  border-radius: 5px;
-  color: #17201e;
-  background: #fff;
-  font-size: 12px;
-}
-.search-row input { padding: 0 9px 0 31px; }
-.language-list { max-height: 184px; overflow: auto; padding: 4px; }
-.language-option {
-  display: flex;
-  width: 100%;
-  min-height: 32px;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  border: 0;
-  border-radius: 5px;
-  padding: 0 8px;
-  color: #25332f;
-  background: transparent;
-  font-size: 12px;
-  text-align: left;
-}
-.language-option:hover, .language-option.selected { background: #edf4f1; }
-.language-option small { color: #78837f; font-size: 10px; }
-.custom-toggle { border-top: 1px solid #e3e8e5; color: #315c52; font-weight: 650; }
-.custom-grid { display: grid; grid-template-columns: 1fr 88px; gap: 7px; padding: 8px; border-top: 1px solid #e3e8e5; }
-.custom-grid input { padding: 0 8px; }
-.custom-grid .custom-error { grid-column: 1 / -1; margin: 0; color: #a53a32; font-size: 10px; line-height: 1.35; }
-.custom-grid .command { grid-column: 1 / -1; justify-self: end; }
-.preview-area {
-  min-height: 148px;
-  overflow: auto;
-  padding: 14px;
-  font-size: 13px;
-  line-height: 1.5;
-}
-.preview-label { margin: 0 0 8px; color: #697570; font-size: 10px; font-weight: 700; text-transform: uppercase; }
-.preview-text { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
-.shortcut-hints { margin: 14px 0 0; padding-top: 10px; border-top: 1px solid #e0e5e2; color: #697570; font-size: 11px; }
-.shortcut-hints span { display: block; margin-top: 4px; }
-.status-line { display: flex; min-height: 100px; align-items: center; justify-content: center; gap: 8px; color: #5e6a66; text-align: center; }
-.status-error { align-items: flex-start; color: #96372f; }
-.error-block { display: grid; gap: 12px; justify-items: start; }
-.error-copy { display: flex; gap: 8px; line-height: 1.4; }
-.popover-footer {
-  display: flex;
-  min-height: 50px;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  padding: 8px 10px;
-  border-top: 1px solid #e0e5e2;
-  border-radius: 0 0 7px 7px;
-  background: #f8faf9;
-}
-.command {
-  display: inline-flex;
-  min-height: 32px;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  border: 1px solid #c9d2ce;
-  border-radius: 6px;
-  padding: 0 11px;
-  color: #34443f;
-  background: #fff;
-  font-size: 11px;
-  font-weight: 650;
-}
-.command:hover:not(:disabled) { border-color: #93a69f; background: #f5f8f6; }
-.command-primary { border-color: #183b36; color: #fff; background: #183b36; }
-.command-primary:hover:not(:disabled) { border-color: #24564e; background: #24564e; }
-.command:disabled { cursor: not-allowed; opacity: .45; }
-.spin { animation: writing-spin 850ms linear infinite; }
-@keyframes writing-spin { to { transform: rotate(360deg); } }
-@media (max-width: 440px) {
-  .popover { width: calc(100vw - 16px); }
-}
+const WRITING_UI_CSS = `${OVERLAY_BASE_CSS}
+.writing-button { width: 30px; height: 30px; border-radius: 9px; }
 `;
+
+function ShortcutKeys({ last }: { last: string }) {
+  return (
+    <>
+      <kbd>Alt</kbd>
+      <kbd>Shift</kbd>
+      <kbd>{last}</kbd>
+    </>
+  );
+}
 
 function WritingTranslatorView(props: WritingTranslatorViewProps) {
   if (!props.visible) return null;
@@ -254,19 +83,22 @@ function WritingTranslatorView(props: WritingTranslatorViewProps) {
       ? {}
       : { bottom: props.position.popoverBottom }),
   };
+  const assignedShortcuts = props.shortcuts
+    .map((target, index) => ({ target, slot: index + 1 }))
+    .filter((entry): entry is { target: TargetLanguage; slot: number } => Boolean(entry.target));
 
   return (
-    <div className="writing-shell">
+    <div className="overlay-shell writing-shell">
       <button
-        className="writing-button"
+        className="fab writing-button"
         type="button"
         style={iconStyle}
-        title={`Translate writing (Alt + Shift + Enter)${props.shortcuts.map((target, index) => target ? `\nAlt + Shift + ${index + 1}: ${target.name}` : '').join('')}`}
+        title={`Translate writing (Alt + Shift + Enter)${assignedShortcuts.map(({ target, slot }) => `\nAlt + Shift + ${slot}: ${target.name}`).join('')}`}
         aria-label="Translate writing"
         onPointerDown={(event) => event.preventDefault()}
         onClick={props.onOpen}
       >
-        <Languages size={17} />
+        <Languages size={16} strokeWidth={2.2} />
       </button>
 
       {props.open && (
@@ -277,6 +109,15 @@ function WritingTranslatorView(props: WritingTranslatorViewProps) {
           aria-label="Writing translator"
         >
           <header className="popover-header">
+            <span className="brand-badge" aria-hidden="true">
+              <Languages size={14} strokeWidth={2.2} />
+            </span>
+            <div className="header-copy">
+              <span className="header-title">Translate writing</span>
+              <span className="header-subtitle">
+                {props.translatingSelection ? 'Selected text' : 'Complete draft'}
+              </span>
+            </div>
             <TargetLanguagePicker target={props.target} onTarget={props.onTarget} />
             <button
               className="icon-button"
@@ -285,22 +126,31 @@ function WritingTranslatorView(props: WritingTranslatorViewProps) {
               aria-label="Close writing translator"
               onClick={props.onClose}
             >
-              <X size={17} />
+              <X size={16} />
             </button>
           </header>
 
           <div className="preview-area" aria-live="polite">
             {props.phase === 'loading' && (
               <div className="status-line">
-                <LoaderCircle className="spin" size={18} />
-                <span>{props.autoReplace ? `Translating to ${props.target.name} and replacing...` : 'Translating...'}</span>
+                <div className="skeleton" aria-hidden="true">
+                  <i />
+                  <i />
+                  <i />
+                </div>
+                <span className="status-row">
+                  <LoaderCircle className="spin" size={15} />
+                  {props.autoReplace
+                    ? `Translating to ${props.target.name} and replacing...`
+                    : `Translating to ${props.target.name}...`}
+                </span>
               </div>
             )}
             {props.phase === 'error' && (
               <div className="status-line status-error">
                 <div className="error-block">
                   <div className="error-copy">
-                    <AlertCircle size={17} />
+                    <AlertCircle size={16} />
                     <span>{props.error}</span>
                   </div>
                   <button className="command" type="button" onClick={props.onRetry}>
@@ -312,28 +162,36 @@ function WritingTranslatorView(props: WritingTranslatorViewProps) {
             )}
             {props.phase === 'success' && (
               <>
-                <p className="preview-label">
-                  {props.translatingSelection ? 'Selected text' : 'Complete draft'}
+                <p className="preview-meta">
+                  <span className="preview-label">Translation</span>
+                  <span className="source-language">{props.target.name}</span>
                 </p>
                 <p className="preview-text">{props.preview}</p>
               </>
             )}
             <div className="shortcut-hints">
-              Alt + Shift + Enter: preview and confirm
-              {props.shortcuts.map((target, index) => target && (
-                <span key={index}>Alt + Shift + {index + 1}: {target.name} (replace directly)</span>
+              <span>
+                <ShortcutKeys last="Enter" /> preview, then replace
+              </span>
+              {assignedShortcuts.map(({ target, slot }) => (
+                <span key={slot}>
+                  <ShortcutKeys last={String(slot)} /> {target.name}
+                </span>
               ))}
             </div>
           </div>
 
           <footer className="popover-footer">
-            <button className="command" type="button" onClick={props.onClose}>Cancel</button>
+            <button className="command" type="button" onClick={props.onClose}>
+              Cancel
+            </button>
             <button
               className="command command-primary"
               type="button"
               disabled={props.phase !== 'success'}
               onClick={props.onReplace}
             >
+              <Check size={14} strokeWidth={2.4} />
               Replace
             </button>
           </footer>
@@ -369,8 +227,11 @@ function readableError(error: unknown): string {
 }
 
 export class WritingTranslator {
-  private readonly host: HTMLDivElement;
-  private readonly root: Root;
+  // Created on first enable, so pages and frames where the feature is off
+  // never receive a Shadow DOM host or a React root.
+  private host?: HTMLDivElement;
+  private root?: Root;
+  private viewportFrame?: number;
   private enabled = false;
   private editor?: WritingEditor;
   private snapshot?: DraftSnapshot;
@@ -388,7 +249,7 @@ export class WritingTranslator {
 
   private readonly handleFocusIn = (event: FocusEvent) => {
     const path = event.composedPath();
-    if (path.includes(this.host)) return;
+    if (this.host && path.includes(this.host)) return;
     const editor = findWritingEditor(path);
     if (editor) this.setEditor(editor);
     else this.clearEditor();
@@ -396,7 +257,7 @@ export class WritingTranslator {
 
   private readonly handlePointerDown = (event: PointerEvent) => {
     const path = event.composedPath();
-    if (path.includes(this.host)) return;
+    if (this.host && path.includes(this.host)) return;
     const editor = findWritingEditor(path);
     if (editor) this.setEditor(editor);
     else this.clearEditor();
@@ -469,36 +330,40 @@ export class WritingTranslator {
     }
   };
 
+  // Scroll fires many times per frame; reposition at most once per frame.
   private readonly handleViewportChange = () => {
-    if (!this.editor) return;
-    this.updatePosition();
-    this.render();
+    if (!this.editor || this.viewportFrame !== undefined) return;
+    const view = this.document.defaultView;
+    const run = () => {
+      this.viewportFrame = undefined;
+      if (!this.editor) return;
+      this.updatePosition();
+      this.render();
+    };
+    if (!view) run();
+    else this.viewportFrame = view.requestAnimationFrame(run);
   };
 
-  constructor(private readonly document: Document) {
-    this.host = document.createElement('div');
-    this.host.setAttribute('data-fast-ai-translator', 'writing-ui');
-    Object.assign(this.host.style, {
-      all: 'initial',
-      position: 'fixed',
-      inset: '0',
-      zIndex: '2147483647',
-      pointerEvents: 'none',
-    });
-    const shadow = this.host.attachShadow({ mode: 'open' });
-    const style = document.createElement('style');
-    style.textContent = WRITING_UI_CSS;
-    const mount = document.createElement('div');
-    shadow.append(style, mount);
-    (document.documentElement ?? document.body).append(this.host);
+  constructor(private readonly document: Document) {}
+
+  private ensureHost(): void {
+    if (this.host) return;
+    const { host, mount } = createOverlayHost(
+      this.document,
+      'writing-ui',
+      '2147483647',
+      WRITING_UI_CSS,
+    );
+    this.host = host;
+    (this.document.documentElement ?? this.document.body).append(host);
     this.root = createRoot(mount);
-    this.render();
   }
 
   setEnabled(enabled: boolean): void {
     if (enabled === this.enabled) return;
     this.enabled = enabled;
     if (enabled) {
+      this.ensureHost();
       this.document.addEventListener('focusin', this.handleFocusIn, true);
       this.document.addEventListener('focusout', this.handleFocusOut, true);
       this.document.addEventListener('pointerdown', this.handlePointerDown, true);
@@ -520,6 +385,10 @@ export class WritingTranslator {
       this.document.removeEventListener('scroll', this.handleViewportChange, true);
       this.document.defaultView?.removeEventListener('resize', this.handleViewportChange);
       this.document.defaultView?.removeEventListener('blur', this.handleWindowBlur);
+      if (this.viewportFrame !== undefined) {
+        this.document.defaultView?.cancelAnimationFrame(this.viewportFrame);
+        this.viewportFrame = undefined;
+      }
       this.clearEditor();
     }
     this.render();
@@ -532,8 +401,10 @@ export class WritingTranslator {
 
   destroy(): void {
     this.setEnabled(false);
-    this.root.unmount();
-    this.host.remove();
+    this.root?.unmount();
+    this.host?.remove();
+    this.root = undefined;
+    this.host = undefined;
   }
 
   private async loadRememberedTarget(): Promise<void> {
@@ -586,7 +457,7 @@ export class WritingTranslator {
       Math.min(viewportWidth - 40, rect.right + 38 <= viewportWidth ? rect.right + 6 : rect.right - 38),
     );
     const iconTop = Math.max(8, Math.min(viewportHeight - 40, rect.top + Math.max(0, (rect.height - 32) / 2)));
-    const popoverWidth = Math.min(390, viewportWidth - 16);
+    const popoverWidth = Math.min(392, viewportWidth - 16);
     const popoverLeft = Math.max(8, Math.min(viewportWidth - popoverWidth - 8, iconLeft));
     const roomBelow = viewportHeight - rect.bottom;
     this.position = {
@@ -744,13 +615,16 @@ export class WritingTranslator {
   };
 
   private render(): void {
+    if (!this.root || !this.host) return;
+    const visible = this.enabled && Boolean(this.editor);
+    if (visible) ensureOverlayAttached(this.document, this.host);
     const translatingSelection = Boolean(
       this.snapshot &&
         (this.snapshot.start !== 0 || this.snapshot.end !== this.snapshot.draft.length),
     );
     this.root.render(
       <WritingTranslatorView
-        visible={this.enabled && Boolean(this.editor)}
+        visible={visible}
         open={this.open}
         phase={this.phase}
         position={this.position}

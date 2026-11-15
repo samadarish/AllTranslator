@@ -10,7 +10,7 @@ import {
   applyCandidate,
   createVisibleCandidateCollector,
   currentCandidateValue,
-  isCandidateInViewport,
+  LayoutProbe,
   originalCandidateValue,
   restoreCandidate,
   type TranslationCandidate,
@@ -56,6 +56,12 @@ const emptyStatus = (state: PageTranslationStatus['state']): PageTranslationStat
 const monotonicNow = () => globalThis.performance?.now() ?? Date.now();
 const MIN_RATE_LIMIT_PAUSE_MS = 500;
 const MAX_RATE_LIMIT_PAUSE_MS = 10_000;
+/** Wait for scrolling to pause this long before rescanning the viewport. */
+const VIEWPORT_SETTLE_MS = 80;
+/** ...but never postpone a rescan longer than this during continuous scrolling. */
+const VIEWPORT_MAX_WAIT_MS = 240;
+/** Class and style changes (animations, hover states) rescan at most this often. */
+const ATTRIBUTE_SCAN_INTERVAL_MS = 250;
 
 export class PageTranslator {
   private status = emptyStatus('idle');
@@ -99,13 +105,34 @@ export class PageTranslator {
   private preparationPromise?: Promise<void>;
   private pumpTimer?: ReturnType<typeof setTimeout>;
   private mutationFrame?: number;
+  private viewportFrame?: number;
+  private viewportScanRequestedAt?: number;
+  private attributeScanTimer?: ReturnType<typeof setTimeout>;
+  private lastAttributeScanAt = -Infinity;
+  private pruneRequested = false;
+  private scanAfterMutation = true;
   private viewportListenersActive = false;
+  private viewportVisible = true;
+  private pendingVisibleScan = false;
+  private layoutProbe?: LayoutProbe;
+  /** Elements whose first IntersectionObserver report is still pending. */
+  private initialIntersections = new WeakSet<Element>();
   private readonly highlightFeedback: TranslationHighlightFeedback;
 
   private readonly handleViewportChange = () => {
-    this.cancelInvisibleWork();
-    this.resetVisibleCollector();
-    this.scheduleScan(50);
+    if (this.viewportFrame !== undefined) return;
+    const view = this.document.defaultView;
+    const run = () => {
+      this.viewportFrame = undefined;
+      if (!this.initialized) return;
+      this.cancelInvisibleWork();
+      this.scheduleViewportScan();
+    };
+    if (!view) {
+      run();
+      return;
+    }
+    this.viewportFrame = view.requestAnimationFrame(run);
   };
 
   constructor(
@@ -132,6 +159,20 @@ export class PageTranslator {
     this.schedulePump();
   }
 
+  /**
+   * Pauses scanning while the document is outside the browser viewport, such
+   * as an embedded frame scrolled away in its parent page.
+   */
+  setViewportVisible(visible: boolean): void {
+    if (this.viewportVisible === visible) return;
+    this.viewportVisible = visible;
+    if (visible && this.initialized && this.pendingVisibleScan) {
+      this.pendingVisibleScan = false;
+      this.resetVisibleCollector();
+      this.scheduleScan(0);
+    }
+  }
+
   async start(forceVisible = false): Promise<PageTranslationStatus> {
     if (!this.initialized) this.initialize();
     if (forceVisible) {
@@ -152,8 +193,12 @@ export class PageTranslator {
     if (this.scanTimer) clearTimeout(this.scanTimer);
     if (this.preparationTimer) clearTimeout(this.preparationTimer);
     if (this.pumpTimer) clearTimeout(this.pumpTimer);
+    if (this.attributeScanTimer) clearTimeout(this.attributeScanTimer);
     if (this.mutationFrame !== undefined) {
       this.document.defaultView?.cancelAnimationFrame(this.mutationFrame);
+    }
+    if (this.viewportFrame !== undefined) {
+      this.document.defaultView?.cancelAnimationFrame(this.viewportFrame);
     }
     this.teardownViewportListeners();
     this.intersectionObserver?.disconnect();
@@ -171,6 +216,15 @@ export class PageTranslator {
     this.preparationPromise = undefined;
     this.pumpTimer = undefined;
     this.mutationFrame = undefined;
+    this.viewportFrame = undefined;
+    this.viewportScanRequestedAt = undefined;
+    this.attributeScanTimer = undefined;
+    this.lastAttributeScanAt = -Infinity;
+    this.pruneRequested = false;
+    this.scanAfterMutation = true;
+    this.pendingVisibleScan = false;
+    this.layoutProbe = undefined;
+    this.initialIntersections = new WeakSet();
     this.scanPromise = undefined;
     this.scanMayHaveMore = false;
     this.rescanRequested = false;
@@ -226,14 +280,14 @@ export class PageTranslator {
         for (const entry of entries) {
           const ids = this.observedCandidates.get(entry.target);
           if (!ids) continue;
-          if (entry.isIntersecting) enteredViewport = true;
+          // The first report only describes the state the scan just observed.
+          const initial = this.initialIntersections.has(entry.target);
+          this.initialIntersections.delete(entry.target);
+          if (entry.isIntersecting) enteredViewport ||= !initial;
           else for (const id of ids) this.cancelQueuedCandidate(id);
         }
         this.cancelInvisibleBatches();
-        if (enteredViewport) {
-          this.resetVisibleCollector();
-          this.scheduleScan(0);
-        }
+        if (enteredViewport) this.scheduleViewportScan();
       },
       { rootMargin: '0px', threshold: 0.01 },
     );
@@ -243,37 +297,48 @@ export class PageTranslator {
     if (this.observedMutationRoots.has(root)) return;
     this.observedMutationRoots.add(root);
     const observer = new MutationObserver((mutations) => {
-      let shouldScan = false;
+      let structuralChange = false;
+      let attributeChange = false;
       for (const mutation of mutations) {
         if (mutation.type === 'childList') {
           this.invalidateSelectLabel(mutation.target);
-          for (const node of mutation.removedNodes) this.removeCandidatesWithin(node);
-          const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes];
-          shouldScan ||= changedNodes.some((node) => !this.isExtensionOwnedNode(node));
-        } else if (mutation.type === 'characterData' && mutation.target instanceof Text) {
-          this.invalidateSelectLabel(mutation.target);
-          const id = this.textTargets.get(mutation.target);
+          if (mutation.removedNodes.length > 0) this.pruneRequested = true;
+          structuralChange ||=
+            this.hasPageNode(mutation.addedNodes) || this.hasPageNode(mutation.removedNodes);
+        } else if (mutation.type === 'characterData') {
+          if (mutation.target.nodeType !== Node.TEXT_NODE) continue;
+          const target = mutation.target as Text;
+          this.invalidateSelectLabel(target);
+          const id = this.textTargets.get(target);
           const candidate = id ? this.candidates.get(id) : undefined;
-          if (candidate?.translated === mutation.target.nodeValue) continue;
+          if (candidate?.translated === target.nodeValue) continue;
           if (id) this.removeCandidate(id);
-          shouldScan = true;
-        } else if (mutation.type === 'attributes' && mutation.target instanceof Element) {
+          structuralChange ||= !this.isExtensionOwnedNode(target);
+        } else if (mutation.type === 'attributes') {
+          const target = mutation.target as Element;
+          if (this.isExtensionOwnedNode(target)) continue;
           const attribute = mutation.attributeName;
-          const id = attribute
-            ? this.attributeTargets.get(mutation.target)?.get(attribute)
-            : undefined;
+          const id = attribute ? this.attributeTargets.get(target)?.get(attribute) : undefined;
           const candidate = id ? this.candidates.get(id) : undefined;
           if (
             candidate && candidate.target.kind !== 'text' &&
-            candidate.translated === mutation.target.getAttribute(candidate.target.attribute)
+            candidate.translated === target.getAttribute(candidate.target.attribute)
           ) {
             continue;
           }
-          if (id) this.removeCandidate(id);
-          shouldScan = true;
+          if (id) {
+            this.removeCandidate(id);
+            structuralChange = true;
+          } else if (attribute === 'class' || attribute === 'style') {
+            attributeChange = true;
+          } else {
+            structuralChange = true;
+          }
         }
       }
-      if (shouldScan) this.scheduleMutationScan();
+      if (structuralChange) this.scheduleMutationScan();
+      else if (attributeChange) this.scheduleAttributeScan();
+      else if (this.pruneRequested) this.scheduleMutationScan(false);
     });
     const target = root instanceof Document ? root.documentElement : root;
     observer.observe(target, {
@@ -297,7 +362,15 @@ export class PageTranslator {
     this.mutationObservers.push(observer);
   }
 
+  private hasPageNode(nodes: NodeList): boolean {
+    for (const node of nodes) if (!this.isExtensionOwnedNode(node)) return true;
+    return false;
+  }
+
   private invalidateSelectLabel(node: Node): void {
+    // Option labels only ever contain text, so check the node and its parent
+    // before paying for a closest() lookup on every mutation.
+    if (node.nodeName !== 'OPTION' && node.parentNode?.nodeName !== 'OPTION') return;
     const element = (node instanceof Element ? node : node.parentElement)?.closest('option');
     if (!element) return;
     const id = this.attributeTargets.get(element)?.get('label');
@@ -311,25 +384,70 @@ export class PageTranslator {
     return Boolean(node.parentElement?.closest('[data-fast-ai-translator]'));
   }
 
-  private scheduleMutationScan(): void {
+  /**
+   * Coalesces DOM changes into one prune-and-rescan per animation frame.
+   * Removed nodes are pruned here rather than per mutation record, which was
+   * quadratic on pages that replace many nodes at once.
+   */
+  private scheduleMutationScan(scan = true): void {
+    if (scan) this.scanAfterMutation = true;
     if (this.mutationFrame !== undefined) return;
+    if (!scan) this.scanAfterMutation = false;
+    const run = () => {
+      this.mutationFrame = undefined;
+      if (!this.initialized) return;
+      if (this.pruneRequested) {
+        this.pruneRequested = false;
+        this.pruneDisconnectedCandidates();
+      }
+      if (!this.scanAfterMutation) {
+        this.settleStatusIfIdle();
+        return;
+      }
+      this.resetVisibleCollector();
+      this.scheduleScan(0);
+    };
     const view = this.document.defaultView;
     if (!view) {
-      this.resetVisibleCollector();
-      this.scheduleScan(0);
+      run();
       return;
     }
-    this.mutationFrame = view.requestAnimationFrame(() => {
-      this.mutationFrame = undefined;
+    this.mutationFrame = view.requestAnimationFrame(run);
+  }
+
+  private scheduleAttributeScan(): void {
+    if (this.attributeScanTimer) return;
+    const wait = Math.max(0, this.lastAttributeScanAt + ATTRIBUTE_SCAN_INTERVAL_MS - monotonicNow());
+    this.attributeScanTimer = setTimeout(() => {
+      this.attributeScanTimer = undefined;
+      this.lastAttributeScanAt = monotonicNow();
+      this.scheduleMutationScan();
+    }, wait);
+  }
+
+  /** Debounced rescan for scroll, resize, and content entering the viewport. */
+  private scheduleViewportScan(): void {
+    if (!this.initialized) return;
+    const now = monotonicNow();
+    this.viewportScanRequestedAt ??= now;
+    const delay = Math.max(
+      0,
+      Math.min(VIEWPORT_SETTLE_MS, this.viewportScanRequestedAt + VIEWPORT_MAX_WAIT_MS - now),
+    );
+    if (this.scanTimer) clearTimeout(this.scanTimer);
+    this.scanTimer = setTimeout(() => {
+      this.scanTimer = undefined;
+      this.viewportScanRequestedAt = undefined;
       this.resetVisibleCollector();
-      this.scheduleScan(0);
-    });
+      void this.scanVisibleScreen();
+    }, delay);
   }
 
   private scheduleScan(delay: number): void {
     if (!this.initialized || this.scanTimer) return;
     this.scanTimer = setTimeout(() => {
       this.scanTimer = undefined;
+      this.viewportScanRequestedAt = undefined;
       void this.scanVisibleScreen();
     }, delay);
   }
@@ -355,6 +473,10 @@ export class PageTranslator {
   private async performVisibleScan(): Promise<void> {
     const generation = this.generation;
     if (!this.initialized) return;
+    if (!this.viewportVisible) {
+      this.pendingVisibleScan = true;
+      return;
+    }
     if (this.activeRequestCount === 0) this.status.state = 'scanning';
     this.status.lastError = undefined;
     this.pruneDisconnectedCandidates();
@@ -545,6 +667,9 @@ export class PageTranslator {
     if (this.intersectionObserver) {
       const ids = this.observedCandidates.get(candidate.observedElement) ?? new Set<string>();
       ids.add(candidate.id);
+      if (!this.observedCandidates.has(candidate.observedElement)) {
+        this.initialIntersections.add(candidate.observedElement);
+      }
       this.observedCandidates.set(candidate.observedElement, ids);
       this.intersectionObserver.observe(candidate.observedElement);
     }
@@ -665,9 +790,13 @@ export class PageTranslator {
 
   private takeNextBatch(): QueueItem[] {
     const now = monotonicNow();
-    const available = this.queue
-      .filter((item) => item.readyAt <= now && this.isCandidateVisible(item.candidate))
-      .sort((a, b) => this.candidateOrder(a.candidate) - this.candidateOrder(b.candidate));
+    const order = new Map<QueueItem, number>();
+    for (const item of this.queue) {
+      if (item.readyAt <= now && this.isCandidateVisible(item.candidate)) {
+        order.set(item, this.candidateOrder(item.candidate));
+      }
+    }
+    const available = [...order.keys()].sort((a, b) => order.get(a)! - order.get(b)!);
     const first = available[0];
     if (!first) return [];
 
@@ -866,7 +995,23 @@ export class PageTranslator {
   }
 
   private isCandidateVisible(candidate: TranslationCandidate): boolean {
-    return isCandidateInViewport(candidate, this.document);
+    if (!candidate.observedElement.isConnected) return false;
+    return this.probe().isCandidateInViewport(candidate);
+  }
+
+  /**
+   * A layout cache shared by every visibility check in the current
+   * synchronous pass; it is discarded at the next microtask so later work
+   * always sees fresh layout.
+   */
+  private probe(): LayoutProbe {
+    if (!this.layoutProbe) {
+      this.layoutProbe = new LayoutProbe(this.document);
+      queueMicrotask(() => {
+        this.layoutProbe = undefined;
+      });
+    }
+    return this.layoutProbe;
   }
 
   private removeInvisibleQueuedItems(): void {
@@ -943,19 +1088,6 @@ export class PageTranslator {
     this.intersectionObserver?.unobserve(candidate.observedElement);
   }
 
-  private removeCandidatesWithin(node: Node): void {
-    for (const [id, candidate] of this.candidates) {
-      const removed =
-        (node instanceof Text &&
-          candidate.target.kind === 'text' &&
-          candidate.target.node === node) ||
-        (node instanceof Element &&
-          (node === candidate.observedElement || node.contains(candidate.observedElement) ||
-            (candidate.target.kind !== 'text' && node.contains(candidate.target.element))));
-      if (removed) this.removeCandidate(id);
-    }
-  }
-
   private removeCandidate(id: string): void {
     const candidate = this.candidates.get(id);
     if (!candidate) return;
@@ -974,8 +1106,11 @@ export class PageTranslator {
 
   private pruneDisconnectedCandidates(): void {
     for (const [id, candidate] of this.candidates) {
-      if (!candidate.observedElement.isConnected ||
-        (candidate.target.kind !== 'text' && !candidate.target.element.isConnected)) this.removeCandidate(id);
+      const targetConnected =
+        candidate.target.kind === 'text'
+          ? candidate.target.node.isConnected
+          : candidate.target.element.isConnected;
+      if (!candidate.observedElement.isConnected || !targetConnected) this.removeCandidate(id);
     }
   }
 

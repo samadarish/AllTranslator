@@ -229,4 +229,22 @@ describe('translation highlight feedback', () => {
     expect(node.nodeValue).toBe('  Hello  ');
     expect(button).toHaveAttribute('title', 'Hello');
   });
+
+  it('re-attaches its stylesheet when a single-page app rebuilds the head', () => {
+    document.body.innerHTML = '<p>Bonjour</p><p>Salut</p>';
+    const [first, second] = [...document.querySelectorAll('p')].map((p) => p.firstChild as Text);
+    const feedback = new TranslationHighlightFeedback(document);
+
+    first!.nodeValue = 'Hello';
+    expect(feedback.flash(textCandidate(first!, 'Hello'))).toBe(true);
+    const style = document.head.querySelector('style[data-fast-ai-translator]');
+    expect(style).not.toBeNull();
+
+    document.head.innerHTML = '';
+    second!.nodeValue = 'Hi';
+    expect(feedback.flash(textCandidate(second!, 'Hi'))).toBe(true);
+    expect(document.head.querySelector('style[data-fast-ai-translator]')).toBe(style);
+    feedback.destroy();
+  });
+
 });

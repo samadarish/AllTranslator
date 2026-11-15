@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PageTranslator } from '../lib/page-translator';
 import { DEFAULT_SETTINGS } from '../lib/settings';
+import { TRANSLATION_PENDING_COLOR } from '../lib/translation-highlight';
 import type { TranslationBatchRequest, TranslationBatchResponse } from '../lib/types';
 
 const { detectLanguage, sendMessage } = vi.hoisted(() => ({
@@ -608,7 +609,7 @@ describe('viewport translation', () => {
     );
     await vi.waitFor(() => expect(providerRequests()).toHaveLength(1));
     expect(document.head.querySelector('style[data-fast-ai-translator]')?.textContent).toContain(
-      '#ff3b30',
+      TRANSLATION_PENDING_COLOR,
     );
 
     const payload = providerRequests()[0]!.payload!;
@@ -909,5 +910,105 @@ describe('viewport translation', () => {
     expect(adaptive.effectiveConcurrency).toBe(3);
     for (let index = 0; index < 10; index += 1) adaptive.adjustConcurrency(base);
     expect(adaptive.effectiveConcurrency).toBe(4);
+  });
+});
+
+describe('scan scheduling', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      MockIntersectionObserver as unknown as typeof IntersectionObserver,
+    );
+    MockIntersectionObserver.latest = undefined;
+    detectLanguage.mockReset();
+    sendMessage.mockReset();
+    document.documentElement.lang = 'en';
+    document.head.innerHTML = '';
+    document.body.innerHTML = '';
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  const pause = (milliseconds: number) =>
+    new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+  it('waits to translate an embedded frame until it is visible in the browser viewport', async () => {
+    document.body.innerHTML = '<main id="content"><p id="message">画廊</p></main>';
+    setRect(document.querySelector('#content')!, 0, 20, 800, 700);
+    setRect(document.querySelector('#message')!, 100);
+    mockEmptyCacheAndProvider(() => 'Gallery');
+
+    const translator = new PageTranslator(settings, document);
+    translator.setViewportVisible(false);
+    const status = await translator.start();
+    await pause(30);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(status.state).not.toBe('scanning');
+
+    translator.setViewportVisible(true);
+    await vi.waitFor(() =>
+      expect(document.querySelector('#message')).toHaveTextContent('Gallery'),
+    );
+    translator.restore();
+  });
+
+  it('does not rescan for the first IntersectionObserver report of new text', async () => {
+    document.body.innerHTML = '<main id="content"><p id="message">新消息内容</p></main>';
+    setRect(document.querySelector('#content')!, 0, 20, 800, 700);
+    const message = document.querySelector('#message')!;
+    setRect(message, 100);
+    sendMessage.mockImplementation((request: RuntimeRequest) => {
+      if (request.type === 'LOOKUP_TRANSLATIONS') {
+        return Promise.resolve({ translations: {}, cachedIds: [], cacheMs: 1 });
+      }
+      if (request.type === 'TRANSLATE_BATCH') return new Promise(() => undefined);
+      return Promise.resolve({ cancelled: true });
+    });
+
+    const translator = new PageTranslator(settings, document);
+    await translator.start();
+    await vi.waitFor(() => expect(providerRequests()).toHaveLength(1));
+    await pause(30);
+    const walkers = vi.spyOn(document, 'createTreeWalker');
+
+    MockIntersectionObserver.latest!.emit(message, true);
+    await pause(150);
+    expect(walkers).not.toHaveBeenCalled();
+
+    // Later reports mean the content really moved back on screen.
+    MockIntersectionObserver.latest!.emit(message, true);
+    await vi.waitFor(() => expect(walkers).toHaveBeenCalled());
+    translator.restore();
+  });
+
+  it('throttles rescans caused only by class and style changes', async () => {
+    document.body.innerHTML = `
+      <main id="content"><p id="message">第一条消息</p><div id="spinner" class="a"></div></main>
+    `;
+    setRect(document.querySelector('#content')!, 0, 20, 800, 700);
+    setRect(document.querySelector('#message')!, 100);
+    mockEmptyCacheAndProvider(() => 'First message');
+
+    const translator = new PageTranslator(settings, document);
+    await translator.start();
+    await vi.waitFor(() => expect(translator.getStatus().state).toBe('complete'));
+    await pause(30);
+    const walkers = vi.spyOn(document, 'createTreeWalker');
+    const spinner = document.querySelector('#spinner')!;
+
+    // An animation toggling a class every 20 ms used to rescan on every frame.
+    for (let index = 0; index < 12; index += 1) {
+      spinner.className = index % 2 ? 'a' : 'b';
+      await pause(20);
+    }
+    await pause(350);
+
+    expect(walkers).toHaveBeenCalled();
+    // Each scan creates at most two walkers (main content and the fallback root).
+    expect(walkers.mock.calls.length).toBeLessThanOrEqual(8);
+    translator.restore();
   });
 });
