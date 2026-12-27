@@ -19,7 +19,14 @@ import {
   translateDraft,
   translateImage,
 } from '../lib/translation-service';
-import type { BackgroundRequest, PublicSettingsResponse } from '../lib/types';
+import type {
+  BackgroundRequest,
+  PublicSettingsResponse,
+  TranslatorSecrets,
+  TranslatorSettings,
+} from '../lib/types';
+
+type StorageChange<T> = { oldValue?: Partial<T>; newValue?: Partial<T> };
 
 const CACHE_ALARM = 'fast-ai-translator-cache-prune';
 const activeTranslations = new Map<string, AbortController>();
@@ -56,13 +63,19 @@ export default defineBackground(() => {
     if (alarm.name === CACHE_ALARM) await pruneCache();
   });
 
-  browser.storage.onChanged.addListener((changes, areaName) => {
+  browser.storage.onChanged.addListener(async (changes, areaName) => {
     if (
       areaName === 'local' &&
       (STORAGE_KEYS.settings in changes || STORAGE_KEYS.secrets in changes)
     ) {
       publicSettingsPromise = undefined;
-      invalidateTranslationContext();
+      const settings = changes[STORAGE_KEYS.settings] as StorageChange<TranslatorSettings> | undefined;
+      const secrets = changes[STORAGE_KEYS.secrets] as StorageChange<TranslatorSecrets> | undefined;
+      await invalidateTranslationContext({
+        providerChanged:
+          settings?.oldValue?.apiBaseUrl !== settings?.newValue?.apiBaseUrl ||
+          secrets?.oldValue?.apiKey !== secrets?.newValue?.apiKey,
+      });
     }
   });
 

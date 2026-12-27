@@ -12,7 +12,7 @@ Fast AI Translator is a Chrome and Edge extension that translates visible websit
 - English-page filtering that avoids sending already-English text to the provider
 - In-place translation without removing links or formatting
 - One-click restoration of original text
-- Local translation memory with model-aware cache keys
+- Local translation memory shared across models, with an optional unlimited lifetime
 - Popup with live progress across every frame, a per-site on/off switch, and quick feature toggles
 - Light and dark themes for the popup, settings, and on-page controls, following the system setting
 - Domain exclusions, request concurrency controls, and local-only API key storage
@@ -34,7 +34,11 @@ For immediate replacement while typing, configure **Writing shortcuts** in Setti
 
 Focus a text field or message editor and press its assigned shortcut. It translates the selected text, or the whole draft if nothing is selected, and replaces it automatically. You still send the message yourself. `Escape` cancels; editing the draft or leaving the editor while translation is pending prevents replacement. `Alt+Shift+Enter` retains the preview-and-confirm workflow.
 
+Simplified and Traditional Chinese shortcuts translate directly from your draft. If the provider rejects the request parameters, has a temporary upstream failure, or returns an unusable translation, the extension can retry once with a shorter request to the same model. This retry omits optional parameters such as reasoning effort. If both attempts fail, your draft stays unchanged.
+
 Page translation also translates native dropdown option and group labels into English while preserving submitted values and selection. **Restore original** restores their original labels. Editable text areas are translated only when you use the writing translator or a typing shortcut.
+
+When a provider skips Chinese labels or copies them into an English page translation, the extension retries those labels individually. If some text still fails, open the popup and choose **Retry remaining** to translate the missing visible text while keeping successful translations in place.
 
 ## Image translation
 
@@ -53,6 +57,14 @@ Use the **This site** switch in the popup to turn translation off for the curren
 ## Performance
 
 Translation is limited to text on screen. Scans cache style and layout reads for the duration of each pass, skip hidden subtrees and content far outside the viewport, and wait for scrolling to pause briefly (at most about a quarter of a second) before rescanning. Rescans caused only by class or style changes, such as animations, run at most every 250 ms. On-page controls are created only when their feature is enabled.
+
+## Translation memory
+
+Under **Settings → Cache & privacy**, keep **Translation memory** enabled to reuse matching results when you change models or reasoning effort. New requests use your selected model. To translate the same content again with that model, select **Clear cache** and reload the page.
+
+Page translations are saved locally for **30 days** by default. Set a lifetime of **1–365 days** or check **Unlimited**, then select **Save settings**. Unlimited removes time-based expiry. The browser still removes the least recently used entries during cleanup if the page cache exceeds **50 MB**. An update from a previous build reuses existing entries and preserves their original age.
+
+Writing and image results stay in bounded session memory for the same provider and target language. They survive background worker restarts and use the same expiry setting. Ending the browser session, reloading the extension or changing provider credentials clears these private results, even with Unlimited selected. **Clear cache** removes results for all three features. Turning off **Translation memory** bypasses the cache without deleting saved page translations.
 
 ## Slow providers and request timeout
 

@@ -21,7 +21,7 @@ import {
 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { browser } from 'wxt/browser';
-import { MAX_REQUEST_TIMEOUT_SECONDS } from '../../lib/constants';
+import { CACHE_MAX_BYTES, MAX_REQUEST_TIMEOUT_SECONDS, UNLIMITED_CACHE_DAYS } from '../../lib/constants';
 import { BrandMark } from '../../lib/brand-mark';
 import {
   DEFAULT_SECRETS,
@@ -693,24 +693,12 @@ export default function App() {
           </SectionHeading>
 
           <div className="setting-rows">
-            <SettingRow title="Translation memory" description="Cache matching text and model results locally">
+            <SettingRow title="Translation memory" description="Reuse translations across models to save tokens">
               <Toggle label="Translation memory" checked={settings.useCache} onChange={(checked) => update('useCache', checked)} />
             </SettingRow>
-            <SettingRow title="Cache lifetime" description="Expired entries are removed automatically">
-              <div className="number-suffix">
-                <input
-                  className="number-input"
-                  type="number"
-                  min="1"
-                  max="365"
-                  aria-label="Cache lifetime in days"
-                  value={settings.cacheTtlDays}
-                  onChange={(event) => update('cacheTtlDays', Number(event.target.value))}
-                />
-                <span>days</span>
-              </div>
-            </SettingRow>
+            <CacheLifetime days={settings.cacheTtlDays} onChange={(days) => update('cacheTtlDays', days)} />
           </div>
+          <p className="field-hint">Draft and image results stay in memory only and are cleared when the browser session ends.</p>
 
           <div className="domain-editor">
             <label className="field">
@@ -821,6 +809,53 @@ function SettingRow({
       </div>
       {children}
     </div>
+  );
+}
+
+function CacheLifetime({ days, onChange }: { days: number; onChange: (days: number) => void }) {
+  const [lastDays, setLastDays] = useState(DEFAULT_SETTINGS.cacheTtlDays);
+  const unlimited = days === UNLIMITED_CACHE_DAYS;
+  const limit = CACHE_MAX_BYTES / (1024 * 1024);
+
+  return (
+    <SettingRow
+      title="Cache lifetime"
+      description={unlimited
+        ? `Page translations never expire. The ${limit} MB storage limit still applies.`
+        : `Keep page translations for 1–365 days, up to ${limit} MB.`}
+    >
+      <div className="cache-lifetime">
+        {!unlimited && (
+          <div className="number-suffix">
+            <input
+              className="number-input"
+              type="number"
+              min="1"
+              max="365"
+              aria-label="Cache lifetime in days"
+              value={Number.isFinite(days) ? days : ''}
+              onChange={(event) => onChange(event.currentTarget.valueAsNumber || NaN)}
+            />
+            <span>days</span>
+          </div>
+        )}
+        <label>
+          <input
+            type="checkbox"
+            checked={unlimited}
+            onChange={(event) => {
+              if (event.target.checked) {
+                if (days >= 1 && days <= 365) setLastDays(days);
+                onChange(UNLIMITED_CACHE_DAYS);
+              } else {
+                onChange(lastDays);
+              }
+            }}
+          />
+          Unlimited
+        </label>
+      </div>
+    </SettingRow>
   );
 }
 

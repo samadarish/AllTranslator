@@ -24,6 +24,7 @@ export interface TranslatorSettings {
   targetLanguage: 'English';
   concurrency: number;
   useCache: boolean;
+  /** Zero keeps page translations until cleared or evicted for space. */
   cacheTtlDays: number;
   excludedDomains: string[];
 }
@@ -40,6 +41,7 @@ export interface TranslationSegment {
 export interface TranslationBatchRequest {
   requestId: string;
   generation: number;
+  retry?: boolean;
   pageTitle: string;
   pageLanguage: string;
   targetLanguage: 'English';
@@ -132,7 +134,7 @@ export interface ImageTranslationResponse extends ImageTranslationResult {
 
 export type ProviderTranslationRequest =
   | { mode: 'page'; payload: TranslationBatchRequest }
-  | { mode: 'writing'; payload: DraftTranslationRequest }
+  | { mode: 'writing'; payload: DraftTranslationRequest; retry?: boolean }
   | { mode: 'image'; payload: ImageTranslationRequest };
 
 export interface PageTranslationStatus {

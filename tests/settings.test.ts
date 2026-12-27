@@ -50,6 +50,24 @@ describe('translator settings', () => {
     await expect(loadSettings()).resolves.toMatchObject({ requestTimeoutSeconds });
   });
 
+  it.each([
+    [0, 0], [0.2, 1], [12.8, 13], [365, 365], [999, 365], [-1, 1],
+    [NaN, 30], [Infinity, 30], [undefined, 30], [null, 30], ['0', 30], ['', 30],
+  ])('normalizes a cache lifetime of %s to %s days', (input, expected) => {
+    expect(sanitizeSettings({ cacheTtlDays: input as number }).cacheTtlDays).toBe(expected);
+  });
+
+  it.each([0, 1, 90, 365])('keeps a %s-day cache lifetime through model changes', async (cacheTtlDays) => {
+    const saved = await saveSettings({ cacheTtlDays, model: 'model-a' });
+    expect(setStorage).toHaveBeenCalledWith({
+      [SETTINGS_KEY]: expect.objectContaining({ cacheTtlDays }),
+    });
+    getStorage.mockResolvedValue({ [SETTINGS_KEY]: { ...saved, _schemaVersion: 8 } });
+    const loaded = await loadSettings();
+    expect(loaded.cacheTtlDays).toBe(cacheTtlDays);
+    await expect(saveSettings({ ...loaded, model: 'model-b' })).resolves.toMatchObject({ cacheTtlDays });
+  });
+
   it('defaults to eight concurrent requests and clamps the turbo range', () => {
     expect(DEFAULT_SETTINGS.concurrency).toBe(8);
     expect(DEFAULT_SETTINGS.writingTranslatorEnabled).toBe(true);

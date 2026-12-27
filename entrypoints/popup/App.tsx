@@ -72,6 +72,7 @@ function statusLabel(status: FrameStatus, reachable: boolean): string {
     case 'translating':
       return 'Translating';
     case 'complete':
+      if (status.failed > 0) return 'Partially translated';
       return status.translated > 0 ? 'Page translated' : 'Nothing to translate';
     case 'restored':
       return 'Original restored';
@@ -96,12 +97,12 @@ function statusDetail(status: FrameStatus, reachable: boolean): string {
   return parts.join(' · ');
 }
 
-function ProgressRing({ value, state }: { value: number; state: FrameStatus['state'] }) {
+function ProgressRing({ value, state }: { value: number; state: FrameStatus['state'] | 'partial' }) {
   const radius = 22;
   const circumference = 2 * Math.PI * radius;
   const busy = state === 'scanning' || state === 'translating';
   const icon =
-    state === 'error' ? (
+    state === 'error' || state === 'partial' ? (
       <AlertCircle size={18} />
     ) : state === 'complete' && value >= 100 ? (
       <Check size={18} strokeWidth={2.6} />
@@ -216,7 +217,7 @@ export default function App() {
 
   const progress = useMemo(() => {
     if (status.total === 0) return status.state === 'complete' ? 100 : 0;
-    return Math.min(100, Math.round(((status.translated + status.failed) / status.total) * 100));
+    return Math.min(100, Math.round((status.translated / status.total) * 100));
   }, [status]);
 
   const sendPageCommand = async (command: Extract<PageCommand, 'TRANSLATE_PAGE' | 'RESTORE_PAGE'>) => {
@@ -261,6 +262,7 @@ export default function App() {
 
   const translated = status.translated > 0 && status.state !== 'restored';
   const working = status.state === 'scanning' || status.state === 'translating';
+  const partial = status.state === 'complete' && status.failed > 0;
   const connection = !configured
     ? { tone: 'warning', label: 'Setup required' }
     : !enabled
@@ -293,7 +295,10 @@ export default function App() {
 
       <section className={`status-card status-${status.state}`} aria-live="polite">
         <div className="status-heading">
-          <ProgressRing value={reachable ? progress : 0} state={reachable ? status.state : 'idle'} />
+          <ProgressRing
+            value={reachable ? progress : 0}
+            state={!reachable ? 'idle' : partial ? 'partial' : status.state}
+          />
           <div className="status-copy">
             <strong>{statusLabel(status, reachable)}</strong>
             <span>{statusDetail(status, reachable)}</span>
@@ -324,16 +329,7 @@ export default function App() {
           >
             <Settings size={17} /> Configure provider
           </button>
-        ) : translated ? (
-          <button
-            className="secondary-button"
-            type="button"
-            disabled={busy}
-            onClick={() => void sendPageCommand('RESTORE_PAGE')}
-          >
-            <RotateCcw size={17} /> Restore original
-          </button>
-        ) : (
+        ) : (!translated || partial) && (
           <button
             className="primary-button"
             type="button"
@@ -341,7 +337,17 @@ export default function App() {
             onClick={() => void sendPageCommand('TRANSLATE_PAGE')}
           >
             {busy || working ? <LoaderCircle className="spin" size={17} /> : <Languages size={17} />}
-            {working ? 'Translating…' : 'Translate this page'}
+            {working ? 'Translating…' : status.failed > 0 ? 'Retry remaining' : 'Translate this page'}
+          </button>
+        )}
+        {configured && translated && (
+          <button
+            className="secondary-button"
+            type="button"
+            disabled={busy}
+            onClick={() => void sendPageCommand('RESTORE_PAGE')}
+          >
+            <RotateCcw size={17} /> Restore original
           </button>
         )}
       </div>

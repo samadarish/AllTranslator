@@ -8,16 +8,21 @@ const request = {
 };
 
 describe('image translation memory cache', () => {
-  it('keys results by image, target, prompt version, and model context', async () => {
-    const first = await imageCacheKey(request, 'endpoint\u0000gpt-5.6-luna');
+  it('keys results by image, target, prompt version, and provider', async () => {
+    const first = await imageCacheKey(request, 'endpoint-a');
     const otherTarget = await imageCacheKey(
       { ...request, targetLanguage: { code: 'ta', name: 'Tamil' } },
-      'endpoint\u0000gpt-5.6-luna',
+      'endpoint-a',
     );
-    const otherModel = await imageCacheKey(request, 'endpoint\u0000gpt-5.6-terra');
+    const otherProvider = await imageCacheKey(request, 'endpoint-b');
+    const otherImage = await imageCacheKey(
+      { ...request, imageDataUrl: 'data:image/png;base64,Yg==' },
+      'endpoint-a',
+    );
 
     expect(first).not.toBe(otherTarget);
-    expect(first).not.toBe(otherModel);
+    expect(first).not.toBe(otherProvider);
+    expect(first).not.toBe(otherImage);
     expect(first).not.toContain(request.imageDataUrl);
   });
 

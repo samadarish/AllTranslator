@@ -1,9 +1,10 @@
 import { imageDataUrlByteLength, ProviderError, Sub2ApiClient } from './api';
 import { translationCache } from './cache';
-import { IMAGE_CAPTURE_MAX_BYTES, MAX_DRAFT_CHARACTERS } from './constants';
+import { IMAGE_CAPTURE_MAX_BYTES, MAX_DRAFT_CHARACTERS, UPSTREAM_RETRY_DELAY_MS } from './constants';
 import { draftCacheKey, draftTranslationCache } from './draft-cache';
 import { imageCacheKey, imageTranslationCache } from './image-cache';
 import { loadSecrets, loadSettings, sanitizeSettings } from './settings';
+import { containsHan } from './translation-validation';
 import type {
   DraftTranslationRequest,
   DraftTranslationResponse,
@@ -19,16 +20,18 @@ import type {
   TranslationSegment,
   TranslatorSettings,
 } from './types';
-import { validateTargetLanguage } from './writing-languages';
+import { chineseWritingTarget, validateTargetLanguage } from './writing-languages';
 
 interface ProviderContext {
   draft: ProviderDraft;
   client: Sub2ApiClient;
+  settings: TranslatorSettings;
 }
 
 let settingsPromise: Promise<TranslatorSettings> | undefined;
 let providerContextPromise: Promise<ProviderContext> | undefined;
 let imageProviderContextPromise: Promise<ProviderContext> | undefined;
+let cacheEpoch = 0;
 
 const IMAGE_MODEL_TEST_DATA_URL =
   'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -52,7 +55,7 @@ function currentProviderContext(): Promise<ProviderContext> {
         reasoningEffort: settings.reasoningEffort,
         requestTimeoutSeconds: settings.requestTimeoutSeconds,
       };
-      return { draft, client: new Sub2ApiClient(draft) };
+      return { draft, client: new Sub2ApiClient(draft), settings };
     },
   );
   return providerContextPromise;
@@ -68,7 +71,7 @@ function currentImageProviderContext(): Promise<ProviderContext> {
         reasoningEffort: settings.reasoningEffort,
         requestTimeoutSeconds: settings.requestTimeoutSeconds,
       };
-      return { draft, client: new Sub2ApiClient(draft) };
+      return { draft, client: new Sub2ApiClient(draft), settings };
     },
   );
   return imageProviderContextPromise;
@@ -78,15 +81,34 @@ async function clientForDraft(draft?: ProviderDraft): Promise<Sub2ApiClient> {
   return draft ? new Sub2ApiClient(draft) : (await currentProviderContext()).client;
 }
 
-function isRetryable(error: unknown): boolean {
+function canRetryTranslation(error: ProviderError): boolean {
   return (
-    error instanceof ProviderError &&
-    (error.code === 'RATE_LIMITED' ||
-      error.code === 'TIMEOUT' ||
-      error.code === 'NETWORK_ERROR' ||
-      error.code === 'INVALID_RESPONSE' ||
-      (error.status !== undefined && error.status >= 500))
+    error.code === 'NETWORK_ERROR' ||
+    error.code === 'INVALID_RESPONSE' ||
+    error.code === 'UPSTREAM_ERROR' ||
+    (error.status !== undefined && error.status >= 500)
   );
+}
+
+function isRetryableBatchError(error: unknown, batch: TranslationBatchRequest): boolean {
+  if (!(error instanceof ProviderError)) return false;
+  if (error.code === 'INVALID_REQUEST') return batch.segments.some(({ text }) => containsHan(text));
+  return canRetryTranslation(error) || error.code === 'RATE_LIMITED' || error.code === 'TIMEOUT';
+}
+
+function waitForDraftRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }, delayMs);
+    const cancel = () => {
+      clearTimeout(timer);
+      reject(new ProviderError('The translation request was cancelled.', { code: 'CANCELLED' }));
+    };
+    if (signal?.aborted) cancel();
+    else signal?.addEventListener('abort', cancel, { once: true });
+  });
 }
 
 function structuredError(error: unknown): TranslationBatchError {
@@ -134,7 +156,7 @@ export function failedTranslationBatch(
     generation: batch.generation,
     translations: {},
     failedIds,
-    retryableIds: isRetryable(error) ? failedIds : [],
+    retryableIds: isRetryableBatchError(error, batch) ? failedIds : [],
     error: structuredError(error),
     providerMs,
     requestCount,
@@ -171,6 +193,7 @@ export async function translateBatch(
     };
   }
 
+  const epoch = cacheEpoch;
   let client: Sub2ApiClient;
   try {
     client = await clientForDraft();
@@ -203,7 +226,7 @@ export async function translateBatch(
     .map((segment) => segment.id);
   const settings = await currentSettings();
   try {
-    await translationCache.putMany(batch.segments, translations, settings);
+    if (epoch === cacheEpoch) await translationCache.putMany(batch.segments, translations, settings);
   } catch {
     // A cache failure must not discard a completed provider response.
   }
@@ -267,6 +290,7 @@ export async function translateDraft(
     );
   }
 
+  const epoch = cacheEpoch;
   let context: ProviderContext;
   try {
     context = await currentProviderContext();
@@ -274,11 +298,12 @@ export async function translateDraft(
     return failedDraftTranslation(request, error);
   }
   const normalizedRequest = { ...request, targetLanguage };
-  const cacheKey = draftCacheKey(
-    normalizedRequest,
-    `${context.draft.apiBaseUrl}\u0000${context.draft.model}\u0000${context.draft.reasoningEffort ?? ''}`,
-  );
-  const cached = draftTranslationCache.get(cacheKey);
+  const cacheKey = context.settings.useCache
+    ? await draftCacheKey(normalizedRequest, context.draft.apiBaseUrl)
+    : undefined;
+  const cached = cacheKey
+    ? await draftTranslationCache.get(cacheKey, context.settings.cacheTtlDays)
+    : undefined;
   if (cached !== undefined) {
     return {
       requestId: request.requestId,
@@ -289,27 +314,36 @@ export async function translateDraft(
   }
 
   const providerStartedAt = performance.now();
-  let translation: string;
+  let requestCount = 1;
+  const translate = (retry: boolean) =>
+    context.client.translate({ mode: 'writing', payload: normalizedRequest, retry }, signal);
   try {
-    translation = await context.client.translate(
-      { mode: 'writing', payload: normalizedRequest },
-      signal,
-    );
+    const translation = await translate(false).catch(async (error: unknown) => {
+      if (
+        !(error instanceof ProviderError) ||
+        !(canRetryTranslation(error) || error.code === 'INVALID_REQUEST') ||
+        !chineseWritingTarget(targetLanguage.code)
+      ) throw error;
+
+      // A long provider cooldown should leave the user in control of Retry.
+      const transient = error.code === 'UPSTREAM_ERROR' || error.code === 'NETWORK_ERROR';
+      const delay = error.retryAfterMs ?? (transient ? UPSTREAM_RETRY_DELAY_MS : 0);
+      if (delay > 2_000) throw error;
+      await waitForDraftRetry(delay, signal);
+      requestCount += 1;
+      return translate(true);
+    });
+    const providerMs = elapsedMilliseconds(providerStartedAt);
+    if (cacheKey && epoch === cacheEpoch) await draftTranslationCache.set(cacheKey, translation);
+    return {
+      requestId: request.requestId,
+      translation,
+      providerMs,
+      requestCount,
+    };
   } catch (error) {
-    return failedDraftTranslation(
-      request,
-      error,
-      elapsedMilliseconds(providerStartedAt),
-      1,
-    );
+    return failedDraftTranslation(request, error, elapsedMilliseconds(providerStartedAt), requestCount);
   }
-  draftTranslationCache.set(cacheKey, translation);
-  return {
-    requestId: request.requestId,
-    translation,
-    providerMs: elapsedMilliseconds(providerStartedAt),
-    requestCount: 1,
-  };
 }
 
 export function failedImageTranslation(
@@ -348,6 +382,7 @@ export async function translateImage(
     );
   }
 
+  const epoch = cacheEpoch;
   let context: ProviderContext;
   try {
     context = await currentImageProviderContext();
@@ -355,11 +390,12 @@ export async function translateImage(
     return failedImageTranslation(request, error);
   }
   const normalizedRequest = { ...request, targetLanguage };
-  const cacheKey = await imageCacheKey(
-    normalizedRequest,
-    `${context.draft.apiBaseUrl}\u0000${context.draft.model}\u0000${context.draft.reasoningEffort ?? ''}`,
-  );
-  const cached = imageTranslationCache.get(cacheKey);
+  const cacheKey = context.settings.useCache
+    ? await imageCacheKey(normalizedRequest, context.draft.apiBaseUrl)
+    : undefined;
+  const cached = cacheKey
+    ? await imageTranslationCache.get(cacheKey, context.settings.cacheTtlDays)
+    : undefined;
   if (cached) {
     return {
       requestId: request.requestId,
@@ -375,11 +411,12 @@ export async function translateImage(
       { mode: 'image', payload: normalizedRequest },
       signal,
     );
-    imageTranslationCache.set(cacheKey, result);
+    const providerMs = elapsedMilliseconds(providerStartedAt);
+    if (cacheKey && epoch === cacheEpoch) await imageTranslationCache.set(cacheKey, result);
     return {
       requestId: request.requestId,
       ...result,
-      providerMs: elapsedMilliseconds(providerStartedAt),
+      providerMs,
       requestCount: 1,
     };
   } catch (error) {
@@ -452,22 +489,30 @@ export async function testImageModel(draft?: ProviderDraft): Promise<TestImageMo
   };
 }
 
-export function invalidateTranslationContext(): void {
+async function clearPrivateCache(): Promise<void> {
+  // A response already in flight must not repopulate a cleared cache.
+  cacheEpoch += 1;
+  await Promise.all([draftTranslationCache.clear(), imageTranslationCache.clear()]);
+}
+
+export async function invalidateTranslationContext({ providerChanged = false } = {}): Promise<void> {
   settingsPromise = undefined;
   providerContextPromise = undefined;
   imageProviderContextPromise = undefined;
-  draftTranslationCache.clear();
-  imageTranslationCache.clear();
+  if (providerChanged) await clearPrivateCache();
 }
 
 export async function pruneCache(): Promise<void> {
-  await translationCache.prune(await currentSettings());
+  const settings = await currentSettings();
+  await Promise.all([
+    translationCache.prune(settings),
+    draftTranslationCache.prune(settings.cacheTtlDays),
+    imageTranslationCache.prune(settings.cacheTtlDays),
+  ]);
 }
 
 export async function clearCache(): Promise<void> {
-  draftTranslationCache.clear();
-  imageTranslationCache.clear();
-  await translationCache.clear();
+  await Promise.all([clearPrivateCache(), translationCache.clear()]);
 }
 
 export function settingsFromDraft(

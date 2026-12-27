@@ -46,6 +46,19 @@ export const WRITING_TARGET_LANGUAGES: readonly TargetLanguage[] = [
 const LANGUAGE_CODE_PATTERN = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8}){0,3}$/;
 const LANGUAGE_NAME_PATTERN = /^[\p{L}][\p{L}\p{M} .'()+/-]{1,59}$/u;
 
+/** Also resolve regional shortcuts such as zh-CN and zh-TW, but leave zh-Latn alone. */
+export function chineseWritingTarget(code: string): string | undefined {
+  if (!/^zh(?:-|$)/i.test(code)) return undefined;
+  try {
+    const script = new Intl.Locale(code).maximize().script;
+    if (script === 'Hans') return 'Simplified Chinese';
+    if (script === 'Hant') return 'Traditional Chinese';
+  } catch {
+    // A custom code can pass our syntax check without being a recognized locale.
+  }
+  return undefined;
+}
+
 function normalizeCode(code: string): string {
   return code
     .trim()

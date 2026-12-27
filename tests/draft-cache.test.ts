@@ -2,16 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { DraftTranslationCache, draftCacheKey } from '../lib/draft-cache';
 
 describe('memory-only draft translation cache', () => {
-  it('keys entries by provider, target, and exact draft text', () => {
+  it('keys entries by provider, target, and exact draft text without storing the draft', async () => {
     const request = {
       requestId: 'one',
       text: 'Hello',
       targetLanguage: { code: 'ta', name: 'Tamil' },
     };
-    expect(draftCacheKey(request, 'provider-a')).not.toBe(
-      draftCacheKey({ ...request, targetLanguage: { code: 'hi', name: 'Hindi' } }, 'provider-a'),
+    const first = await draftCacheKey(request, 'provider-a');
+    expect(first).not.toContain(request.text);
+    expect(first).toBe(await draftCacheKey(request, 'provider-a'));
+    expect(first).not.toBe(
+      await draftCacheKey({ ...request, targetLanguage: { code: 'hi', name: 'Hindi' } }, 'provider-a'),
     );
-    expect(draftCacheKey(request, 'provider-a')).not.toBe(draftCacheKey(request, 'provider-b'));
+    expect(first).not.toBe(await draftCacheKey(request, 'provider-b'));
+    expect(first).not.toBe(await draftCacheKey({ ...request, text: 'Hello ' }, 'provider-a'));
   });
 
   it('evicts least-recently-used entries by count', () => {

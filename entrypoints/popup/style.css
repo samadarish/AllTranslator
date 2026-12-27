@@ -222,7 +222,7 @@ button {
   place-items: center;
 }
 
-.progress-ring svg {
+.progress-ring > svg {
   position: absolute;
   inset: 0;
   transform: rotate(-90deg);
@@ -263,6 +263,14 @@ button {
 
 .ring-error .ring-icon {
   color: var(--danger);
+}
+
+.ring-partial .ring-fill {
+  stroke: var(--warning);
+}
+
+.ring-partial .ring-icon {
+  color: var(--warning);
 }
 
 .ring-idle .ring-icon,
@@ -324,6 +332,9 @@ button {
 /* Actions */
 .actions {
   display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 8px;
 }
 
 .primary-button,

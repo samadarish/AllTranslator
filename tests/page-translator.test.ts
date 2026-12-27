@@ -1,3 +1,4 @@
+import { type Node as HappyNode, PropertySymbol } from 'happy-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PageTranslator } from '../lib/page-translator';
 import { DEFAULT_SETTINGS } from '../lib/settings';
@@ -15,6 +16,28 @@ vi.mock('wxt/browser', () => ({
     runtime: { sendMessage },
   },
 }));
+
+// happy-dom 20.8.4 keeps its internal mutation callback only in a WeakRef.
+// Keep it alive while observing, so GC between async updates cannot drop events.
+class TestMutationObserver extends MutationObserver {
+  private readonly callbacks = new Set<unknown>();
+
+  override observe(target: Node, options?: MutationObserverInit): void {
+    super.observe(target, options);
+    for (const listener of (target as unknown as HappyNode)[PropertySymbol.mutationListeners]) {
+      this.callbacks.add(listener.callback.deref());
+    }
+  }
+
+  override disconnect(): void {
+    super.disconnect();
+    this.callbacks.clear();
+  }
+}
+
+beforeEach(() => {
+  vi.stubGlobal('MutationObserver', TestMutationObserver);
+});
 
 class MockIntersectionObserver {
   static latest?: MockIntersectionObserver;
@@ -153,6 +176,82 @@ describe('viewport translation', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it('retries only missing or copied Chinese labels individually and clears the partial error', async () => {
+    document.body.innerHTML = '<p>新</p><p>帮助中心</p><p>账户设置</p><p>新</p>';
+    const labels: Record<string, string> = { 新: 'New', 帮助中心: 'Help center', 账户设置: 'Account settings' };
+    document.querySelectorAll('p').forEach((element, index) => setRect(element, 20 + index * 40));
+    sendMessage.mockImplementation(async (request: RuntimeRequest) => {
+      if (request.type === 'LOOKUP_TRANSLATIONS') {
+        return { translations: { [request.segments![0]!.id]: '新' }, cachedIds: [], cacheMs: 1 };
+      }
+      const batch = request.payload!;
+      const response = successResponse(batch, (text) => labels[text]!);
+      if (new Set(batch.segments.map(({ text }) => text)).size === 1) return response;
+      const failedIds = batch.segments.filter(({ text }) => text !== '帮助中心').map(({ id }) => id);
+      for (const id of failedIds) delete response.translations[id];
+      return {
+        ...response, failedIds, retryableIds: failedIds,
+        error: { code: 'PARTIAL_RESPONSE', message: 'Missing translations' },
+      };
+    });
+
+    const translator = new PageTranslator(settings, document);
+    try {
+      await translator.start();
+      await vi.waitFor(() => expect(translator.getStatus().state).toBe('complete'));
+      expect([...document.querySelectorAll('p')].map((p) => p.textContent))
+        .toEqual(['New', 'Help center', 'Account settings', 'New']);
+      expect(providerRequests().map(({ payload }) => payload!.segments.map(({ text }) => text)))
+        .toEqual([['新', '帮助中心', '账户设置', '新'], ['新', '新'], ['账户设置']]);
+      expect(translator.getStatus()).toMatchObject({ total: 4, translated: 4, pending: 0, failed: 0, cached: 0 });
+      expect(translator.getStatus().lastError).toBeUndefined();
+    } finally {
+      translator.restore();
+    }
+  });
+
+  it('picks up Chinese text that enters the viewport when another translated line shrinks', async () => {
+    document.body.innerHTML = '<p>第一行内容</p><p>第二行内容</p>';
+    const [first, second] = [...document.querySelectorAll('p')];
+    setRect(first!, 20);
+    second!.getBoundingClientRect = () =>
+      new DOMRect(0, first!.textContent === 'First line' ? 80 : window.innerHeight + 100, 120, 30);
+    mockEmptyCacheAndProvider((text) => text === '第一行内容' ? 'First line' : 'Second line');
+    const translator = new PageTranslator(settings, document);
+    try {
+      await translator.start();
+      await vi.waitFor(() => expect(second).toHaveTextContent('Second line'));
+      expect(providerRequests().map(({ payload }) => payload!.segments.map(({ text }) => text)))
+        .toEqual([['第一行内容'], ['第二行内容']]);
+    } finally {
+      translator.restore();
+    }
+  });
+
+  it('manually retries exhausted text without retranslating successes or double-counting failures', async () => {
+    document.body.innerHTML = '<p>新</p><p>帮助</p>';
+    document.querySelectorAll('p').forEach((element, index) => setRect(element, 20 + index * 40));
+    mockEmptyCacheAndProvider((text) => text === '新' ? '新' : 'Help');
+    const translator = new PageTranslator(settings, document);
+    try {
+      await translator.start();
+      await vi.waitFor(() => expect(translator.getStatus()).toMatchObject({
+        state: 'complete', total: 2, translated: 1, failed: 1, pending: 0,
+      }));
+      expect(providerRequests()).toHaveLength(2);
+      mockEmptyCacheAndProvider(() => 'New');
+      await translator.start(true);
+      await vi.waitFor(() => expect(translator.getStatus()).toMatchObject({
+        state: 'complete', total: 2, translated: 2, failed: 0, pending: 0,
+      }));
+      expect(providerRequests().map(({ payload }) => payload!.segments.map(({ text }) => text)))
+        .toEqual([['新', '帮助'], ['新'], ['新']]);
+      expect(document.body.textContent).toBe('NewHelp');
+    } finally {
+      translator.restore();
+    }
   });
 
   it('translates dynamic dropdown labels without changing values or repeatedly translating its own updates', async () => {

@@ -150,6 +150,20 @@ describe('DOM extraction', () => {
     expect(document.querySelector('p')?.textContent).toBe('  Bonjour  ');
   });
 
+  it('translates and restores padded Chinese placeholders in both collectors', async () => {
+    document.body.innerHTML = '<input placeholder="　搜索  ">';
+    const input = document.querySelector('input')!;
+    setRect(input, 40, 40, 200, 40);
+    const collector = createVisibleCandidateCollector(document, 'zh', nextId);
+    for (const [candidate] of [extractCandidates(document, 'zh', nextId), (await collector.nextSlice()).candidates]) {
+      expect(candidate?.source).toBe('搜索');
+      expect(applyCandidate(candidate!, 'Search')).toBe(true);
+      expect(input.placeholder).toBe('　Search  ');
+      expect(restoreCandidate(candidate!)).toBe(true);
+      expect(input.placeholder).toBe('　搜索  ');
+    }
+  });
+
   it('does not overwrite content changed by the website', () => {
     document.body.innerHTML = '<p>Bonjour</p>';
     const [candidate] = extractCandidates(document.body, 'fr', nextId);

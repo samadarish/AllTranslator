@@ -5,6 +5,7 @@ import {
   MAX_VIEWPORT_SEGMENTS,
   PRIORITY_BATCH_CHARACTERS,
   PRIORITY_BATCH_SEGMENTS,
+  UPSTREAM_RETRY_DELAY_MS,
 } from './constants';
 import {
   applyCandidate,
@@ -18,6 +19,7 @@ import {
 } from './extractor';
 import { detectPageLanguage, shouldTranslateText, shouldTranslateVisibleText } from './language';
 import { TranslationHighlightFeedback } from './translation-highlight';
+import { containsHan } from './translation-validation';
 import type {
   PageTranslationStatus,
   TranslationBatchResponse,
@@ -27,7 +29,7 @@ import type {
 
 interface QueueItem {
   candidate: TranslationCandidate;
-  attempt: number;
+  retry?: 'batch' | 'single';
   readyAt: number;
 }
 
@@ -83,7 +85,7 @@ export class PageTranslator {
   private readyForPreparationIds = new Set<string>();
   private preparingIds = new Set<string>();
   private queuedIds = new Set<string>();
-  private countedIds = new Set<string>();
+  private pendingIds = new Set<string>();
   private inFlightIds = new Set<string>();
   private queue: QueueItem[] = [];
   private activeBatches = new Map<string, ActiveBatch>();
@@ -100,6 +102,7 @@ export class PageTranslator {
   private collectorAbortController?: AbortController;
   private scanMayHaveMore = false;
   private rescanRequested = false;
+  private recheckLayout = false;
   private scanTimer?: ReturnType<typeof setTimeout>;
   private preparationTimer?: ReturnType<typeof setTimeout>;
   private preparationPromise?: Promise<void>;
@@ -176,6 +179,10 @@ export class PageTranslator {
   async start(forceVisible = false): Promise<PageTranslationStatus> {
     if (!this.initialized) this.initialize();
     if (forceVisible) {
+      // The next scan counts these again only if they are still on screen.
+      this.status.total -= this.status.failed;
+      this.status.failed = 0;
+      this.status.lastError = undefined;
       this.exhaustedIds.clear();
       this.resetVisibleCollector();
       if (this.scanTimer) {
@@ -228,6 +235,7 @@ export class PageTranslator {
     this.scanPromise = undefined;
     this.scanMayHaveMore = false;
     this.rescanRequested = false;
+    this.recheckLayout = false;
     this.queue = [];
     this.activeBatches.clear();
     this.activeRequestCount = 0;
@@ -240,7 +248,7 @@ export class PageTranslator {
     this.readyForPreparationIds.clear();
     this.preparingIds.clear();
     this.queuedIds.clear();
-    this.countedIds.clear();
+    this.pendingIds.clear();
     this.inFlightIds.clear();
     this.textTargets = new WeakMap();
     this.attributeTargets = new WeakMap();
@@ -478,7 +486,7 @@ export class PageTranslator {
       return;
     }
     if (this.activeRequestCount === 0) this.status.state = 'scanning';
-    this.status.lastError = undefined;
+    if (this.status.failed === 0) this.status.lastError = undefined;
     this.pruneDisconnectedCandidates();
 
     const collector = this.getVisibleCollector();
@@ -523,6 +531,7 @@ export class PageTranslator {
 
   private getVisibleCollector(): VisibleCandidateCollector {
     if (this.visibleCollector) return this.visibleCollector;
+    this.recheckLayout = false;
     this.collectorAbortController = new AbortController();
     this.visibleCollector = createVisibleCandidateCollector(
       this.document,
@@ -645,7 +654,7 @@ export class PageTranslator {
         this.highlightFeedback.flash(candidate);
         this.completeCandidate(candidate.id, true);
       } else {
-        this.enqueue(candidate, 0, 0);
+        this.enqueue(candidate);
       }
     }
 
@@ -735,15 +744,15 @@ export class PageTranslator {
   }
 
   private countCandidate(id: string): void {
-    if (this.countedIds.has(id)) return;
-    this.countedIds.add(id);
+    if (this.pendingIds.has(id)) return;
+    this.pendingIds.add(id);
     this.status.total += 1;
     this.status.pending += 1;
   }
 
-  private enqueue(candidate: TranslationCandidate, attempt: number, delayMs: number): void {
+  private enqueue(candidate: TranslationCandidate, retry?: QueueItem['retry'], delayMs = 0): void {
     if (!this.queuedIds.has(candidate.id)) this.queuedIds.add(candidate.id);
-    this.queue.push({ candidate, attempt, readyAt: monotonicNow() + delayMs });
+    this.queue.push({ candidate, retry, readyAt: monotonicNow() + delayMs });
   }
 
   private schedulePump(): void {
@@ -800,7 +809,7 @@ export class PageTranslator {
     const first = available[0];
     if (!first) return [];
 
-    const isRetry = first.attempt > 0;
+    const isRetry = Boolean(first.retry);
     const priority = !this.priorityBatchSent && !isRetry;
     const maxSegments = priority || isRetry ? PRIORITY_BATCH_SEGMENTS : MAX_BATCH_SEGMENTS;
     const maxCharacters =
@@ -809,7 +818,10 @@ export class PageTranslator {
     let characters = 0;
     let hitBatchLimit = false;
     for (const item of available) {
-      if ((item.attempt > 0) !== isRetry) continue;
+      if (item.retry !== first.retry) continue;
+      // The background service sends duplicate labels once and maps the
+      // translation back to each occurrence.
+      if (first.retry === 'single' && item.candidate.source !== first.candidate.source) continue;
       const overLimit =
         selected.length > 0 &&
         (selected.length >= maxSegments ||
@@ -853,6 +865,7 @@ export class PageTranslator {
         payload: {
           requestId,
           generation: active.generation,
+          ...(items[0]?.retry ? { retry: true } : {}),
           pageTitle: this.document.title,
           pageLanguage: this.pageLanguage,
           targetLanguage: 'English',
@@ -887,12 +900,15 @@ export class PageTranslator {
     const failed = new Set(response.failedIds);
     const retryable = new Set(response.retryableIds);
     if (response.error) this.status.lastError = response.error.message;
-    const retryDelay = Math.min(2_000, response.error?.retryAfterMs ?? 0);
+    const defaultDelay = response.error?.code === 'UPSTREAM_ERROR' ? UPSTREAM_RETRY_DELAY_MS : 0;
+    const retryDelay = Math.min(2_000, response.error?.retryAfterMs ?? defaultDelay);
+    const invalidResult =
+      response.error?.code === 'PARTIAL_RESPONSE' || response.error?.code === 'INVALID_RESPONSE';
 
     for (const item of active.items) {
       const { candidate } = item;
       this.inFlightIds.delete(candidate.id);
-      if (!this.countedIds.has(candidate.id)) continue;
+      if (!this.pendingIds.has(candidate.id)) continue;
       if (!this.isCandidateVisible(candidate)) {
         this.dropCandidate(candidate.id);
         continue;
@@ -907,23 +923,29 @@ export class PageTranslator {
         this.highlightFeedback.flash(candidate);
         this.completeCandidate(candidate.id, false);
       } else if (retryable.has(candidate.id)) {
-        this.retryOrFail(item, retryDelay);
+        this.retryOrFail(item, retryDelay, invalidResult);
       } else if (failed.has(candidate.id) || !translation) {
         this.failCandidate(candidate.id);
       } else {
-        this.retryOrFail(item, 0);
+        this.retryOrFail(item, 0, true);
       }
     }
   }
 
-  private retryOrFail(item: QueueItem, delayMs: number): void {
+  private retryOrFail(item: QueueItem, delayMs: number, invalidResult = false): void {
     this.inFlightIds.delete(item.candidate.id);
-    if (item.attempt >= 1 || !this.isCandidateVisible(item.candidate)) {
-      if (this.isCandidateVisible(item.candidate)) this.failCandidate(item.candidate.id);
-      else this.dropCandidate(item.candidate.id);
+    if (!this.isCandidateVisible(item.candidate)) {
+      this.dropCandidate(item.candidate.id);
       return;
     }
-    this.enqueue(item.candidate, item.attempt + 1, delayMs);
+    if (item.retry) {
+      this.failCandidate(item.candidate.id);
+      return;
+    }
+    // Isolate skipped Chinese labels on their one retry. Keep transient server
+    // failures and rate limits batched to avoid increasing provider load.
+    const single = invalidResult && containsHan(item.candidate.source);
+    this.enqueue(item.candidate, single ? 'single' : 'batch', delayMs);
   }
 
   private adjustConcurrency(response: TranslationBatchResponse): void {
@@ -953,7 +975,9 @@ export class PageTranslator {
   }
 
   private completeCandidate(id: string, cached: boolean): void {
-    if (!this.countedIds.has(id)) return;
+    if (!this.pendingIds.delete(id)) return;
+    const candidate = this.candidates.get(id);
+    if (candidate?.target.kind === 'text' && containsHan(candidate.source)) this.recheckLayout = true;
     this.status.pending = Math.max(0, this.status.pending - 1);
     this.status.translated += 1;
     if (cached) this.status.cached += 1;
@@ -967,7 +991,7 @@ export class PageTranslator {
   }
 
   private failCandidate(id: string): void {
-    if (!this.countedIds.has(id)) return;
+    if (!this.pendingIds.delete(id)) return;
     const candidate = this.candidates.get(id);
     if (candidate) this.highlightFeedback.removePending(candidate);
     this.status.pending = Math.max(0, this.status.pending - 1);
@@ -982,12 +1006,9 @@ export class PageTranslator {
     const candidate = this.candidates.get(id);
     if (candidate) this.highlightFeedback.removePending(candidate);
     this.queue = this.queue.filter((item) => item.candidate.id !== id);
-    if (this.countedIds.delete(id)) {
-      this.status.pending = Math.max(0, this.status.pending - 1);
-      this.status.total = Math.max(
-        this.status.translated + this.status.failed,
-        this.status.total - 1,
-      );
+    if (this.pendingIds.delete(id)) {
+      this.status.pending -= 1;
+      this.status.total -= 1;
     }
     this.queuedIds.delete(id);
     this.preparingIds.delete(id);
@@ -1099,7 +1120,10 @@ export class PageTranslator {
     this.dropCandidate(id);
     this.candidates.delete(id);
     this.ignoredIds.delete(id);
-    this.exhaustedIds.delete(id);
+    if (this.exhaustedIds.delete(id)) {
+      this.status.failed -= 1;
+      this.status.total -= 1;
+    }
     this.pendingLanguageIds.delete(id);
     this.readyForPreparationIds.delete(id);
   }
@@ -1116,6 +1140,8 @@ export class PageTranslator {
 
   private settleStatusIfIdle(): void {
     if (
+      !this.initialized ||
+      this.scanTimer ||
       this.scanPromise ||
       this.scanMayHaveMore ||
       this.pendingLanguageIds.size > 0 ||
@@ -1128,6 +1154,14 @@ export class PageTranslator {
     ) {
       return;
     }
+    // Our own text mutations are intentionally ignored by the observer. A
+    // change in line wrapping can make previously offscreen text visible.
+    if (this.recheckLayout && this.viewportVisible) {
+      this.resetVisibleCollector();
+      this.scheduleScan(0);
+      return;
+    }
+    if (this.status.failed === 0) this.status.lastError = undefined;
     this.status.state =
       this.status.translated === 0 && this.status.failed > 0 ? 'error' : 'complete';
     if (this.runStartedAt > 0) {

@@ -761,16 +761,16 @@ export function extractCandidates(
         const labelCandidate = selectLabelCandidate(element, pageLanguage, nextId, deferLanguageCheck);
         if (labelCandidate && addCandidate(labelCandidate, ownerDocument) === 'full') break extraction;
         for (const attribute of attributesForExtraction(element, textOnly, visibleOnly)) {
-          const value = element.getAttribute(attribute) ?? '';
+          const { core, prefix, suffix } = whitespaceParts(element.getAttribute(attribute) ?? '');
           const shouldInclude = deferLanguageCheck
-            ? isPotentiallyTranslatableText(value)
-            : shouldTranslateText(value, pageLanguage);
+            ? isPotentiallyTranslatableText(core)
+            : shouldTranslateText(core, pageLanguage);
           if (!shouldInclude) continue;
           const candidate: TranslationCandidate = {
             id: nextId(),
-            source: value.trim(),
-            prefix: '',
-            suffix: '',
+            source: core,
+            prefix,
+            suffix,
             target: { kind: 'attribute', element, attribute },
             observedElement: probe.observedElementFor(element),
           };
@@ -959,16 +959,16 @@ export function createVisibleCandidateCollector(
       }
       const [attribute] = attributesForExtraction(element, options.textOnly ?? false, true);
       if (!attribute) return undefined;
-      const value = element.getAttribute(attribute) ?? '';
+      const { core, prefix, suffix } = whitespaceParts(element.getAttribute(attribute) ?? '');
       const shouldInclude = deferLanguageCheck
-        ? isPotentiallyTranslatableText(value)
-        : shouldTranslateText(value, pageLanguage);
+        ? isPotentiallyTranslatableText(core)
+        : shouldTranslateText(core, pageLanguage);
       if (!shouldInclude) return undefined;
       candidate = {
         id: nextId(),
-        source: value.trim(),
-        prefix: '',
-        suffix: '',
+        source: core,
+        prefix,
+        suffix,
         target: { kind: 'attribute', element, attribute },
         observedElement: layout.observedElementFor(element),
       };
@@ -1057,9 +1057,7 @@ export function translatedCandidateValue(
   candidate: TranslationCandidate,
   translation: string,
 ): string {
-  return candidate.target.kind !== 'attribute'
-    ? `${candidate.prefix}${translation}${candidate.suffix}`
-    : translation;
+  return `${candidate.prefix}${translation}${candidate.suffix}`;
 }
 
 export function applyCandidate(candidate: TranslationCandidate, translation: string): boolean {

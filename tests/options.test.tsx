@@ -92,6 +92,40 @@ describe('options model picker', () => {
     expect(screen.getByText('Image translator')).toBeInTheDocument();
   });
 
+  it('saves Unlimited with a model change and can restore the previous day count', async () => {
+    render(<App />);
+    const picker = await screen.findByRole('combobox', { name: 'Model' });
+    const days = screen.getByRole('spinbutton', { name: 'Cache lifetime in days' });
+    const unlimited = screen.getByRole('checkbox', { name: 'Unlimited' });
+    expect(days).toHaveValue(30);
+    expect(unlimited).not.toBeChecked();
+    fireEvent.change(days, { target: { value: '45' } });
+    fireEvent.click(unlimited);
+    expect(unlimited).toBeChecked();
+    expect(screen.queryByRole('spinbutton', { name: 'Cache lifetime in days' })).toBeNull();
+    expect(screen.getByText(/never expire.*50 MB/)).toBeInTheDocument();
+    fireEvent.change(picker, { target: { value: 'model-b' } });
+    setStorage.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await screen.findByText(/Settings saved/);
+    expect(setStorage).toHaveBeenCalledWith({
+      'fastAiTranslator.settings': expect.objectContaining({ cacheTtlDays: 0, model: 'model-b' }),
+    });
+    fireEvent.click(unlimited);
+    expect(screen.getByRole('spinbutton', { name: 'Cache lifetime in days' })).toHaveValue(45);
+  });
+
+  it('does not enable Unlimited when the day count is cleared', async () => {
+    render(<App />);
+    await screen.findByRole('combobox', { name: 'Model' });
+    const days = screen.getByRole('spinbutton', { name: 'Cache lifetime in days' });
+    fireEvent.change(days, { target: { value: '' } });
+    expect(days).toHaveValue(null);
+    expect(screen.getByRole('checkbox', { name: 'Unlimited' })).not.toBeChecked();
+    fireEvent.click(screen.getByRole('button', { name: 'Save settings' }));
+    await waitFor(() => expect(days).toHaveValue(30));
+  });
+
   it('selects and persists the global English page policy', async () => {
     render(<App />);
     await screen.findByRole('combobox', { name: 'Model' });

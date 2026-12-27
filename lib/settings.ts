@@ -1,5 +1,10 @@
 import { browser } from 'wxt/browser';
-import { DEFAULT_REQUEST_TIMEOUT_SECONDS, STORAGE_KEYS, TARGET_LANGUAGE } from './constants';
+import {
+  DEFAULT_REQUEST_TIMEOUT_SECONDS,
+  STORAGE_KEYS,
+  TARGET_LANGUAGE,
+  UNLIMITED_CACHE_DAYS,
+} from './constants';
 import { normalizeRequestTimeoutSeconds } from './request-timeout';
 import type {
   EnglishPagePolicy,
@@ -40,6 +45,12 @@ export const DEFAULT_SECRETS: TranslatorSecrets = {
   apiKey: '',
 };
 
+function normalizeCacheLifetime(days: unknown): number {
+  if (days === UNLIMITED_CACHE_DAYS) return UNLIMITED_CACHE_DAYS;
+  if (typeof days !== 'number' || !Number.isFinite(days)) return DEFAULT_SETTINGS.cacheTtlDays;
+  return Math.min(365, Math.max(1, Math.round(days)));
+}
+
 export function sanitizeSettings(input: Partial<TranslatorSettings>): TranslatorSettings {
   let apiBaseUrl = '';
   if (input.apiBaseUrl?.trim()) apiBaseUrl = normalizeApiBaseUrl(input.apiBaseUrl);
@@ -68,7 +79,7 @@ export function sanitizeSettings(input: Partial<TranslatorSettings>): Translator
     requestTimeoutSeconds: normalizeRequestTimeoutSeconds(input.requestTimeoutSeconds),
     targetLanguage: TARGET_LANGUAGE,
     concurrency: Math.min(24, Math.max(1, Math.round(input.concurrency ?? 8))),
-    cacheTtlDays: Math.min(365, Math.max(1, Math.round(input.cacheTtlDays ?? 30))),
+    cacheTtlDays: normalizeCacheLifetime(input.cacheTtlDays),
     excludedDomains: Array.from(
       new Set((input.excludedDomains ?? []).map(normalizeDomain).filter(Boolean)),
     ).sort(),
